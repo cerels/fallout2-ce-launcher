@@ -28,8 +28,8 @@ use super::pages::mods::ModsPage;
 use super::pages::play::PlayPage;
 use super::store::Store;
 use super::{
-    AppWindow, BundledItem, CampaignTile, FolderLink, InfoLine, ModItem, NavItem, SaveCard, SearchHit, SettingItem,
-    SetupStep, Theme,
+    AppWindow, BundledItem, CampaignTile, FocusMover, FolderLink, InfoLine, ModItem, NavItem, SaveCard, SearchHit,
+    SettingItem, SetupStep, Theme,
 };
 
 /// What happens when an "are you sure?" dialog is confirmed. One flat enum rather than a
@@ -340,7 +340,7 @@ fn wire(app: &Rc<RefCell<App>>, window: &AppWindow) {
     // Up/Down outside a control move focus like Shift+Tab/Tab, so the arrow keys (and a
     // D-pad mapped to them) walk through the page.
     let weak = window.as_weak();
-    window.on_move_focus(move |forward| {
+    window.global::<FocusMover>().on_step(move |forward| {
         let Some(window) = weak.upgrade() else { return };
         let key = if forward { slint::platform::Key::Tab } else { slint::platform::Key::Backtab };
         press_key(&window, key);

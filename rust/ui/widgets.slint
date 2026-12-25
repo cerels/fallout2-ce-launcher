@@ -228,8 +228,14 @@ export component Check inherits Rectangle {
     }
 }
 
+// Moves the focus to the next (true) or previous control, for the arrow keys and the D-pad.
+// Rust answers it by pressing Tab or Shift+Tab.
+export global FocusMover {
+    callback step(bool);
+}
+
 // A drop-down. Left/Right step through the options in place (for the D-pad); Enter, Space
-// or a click opens the full list.
+// or a click opens the full list, where Up/Down and Enter pick.
 export component Choice inherits Rectangle {
     in property <[string]> options;
     in property <int> index: -1;
@@ -237,6 +243,13 @@ export component Choice inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
     callback picked(int);
+
+    // The option Enter would pick while the list is open.
+    property <int> highlighted: -1;
+    function open() {
+        root.highlighted = root.index;
+        popup.show();
+    }
 
     width: 230px;
     height: 32px;
@@ -271,7 +284,7 @@ export component Choice inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
-                popup.show();
+                root.open();
                 return accept;
             }
             if (event.text == Key.LeftArrow && root.index > 0) {
@@ -290,13 +303,31 @@ export component Choice inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             focus.focus();
-            popup.show();
+            root.open();
         }
     }
     popup := PopupWindow {
         x: 0;
         y: root.height + 2px;
         width: root.width;
+        forward-focus: list-keys;
+        list-keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    root.highlighted = min(root.highlighted + 1, root.options.length - 1);
+                } else if (event.text == Key.UpArrow) {
+                    root.highlighted = max(root.highlighted - 1, 0);
+                } else if (event.text == Key.Escape) {
+                    popup.close();
+                } else if (event.text == Key.Return || event.text == " ") {
+                    if (root.highlighted >= 0) {
+                        root.picked(root.highlighted);
+                    }
+                    popup.close();
+                }
+                accept
+            }
+        }
         Rectangle {
             background: Theme.raised;
             border-width: 1px;
@@ -306,7 +337,9 @@ export component Choice inherits Rectangle {
                 padding: 4px;
                 for option[i] in root.options: Rectangle {
                     height: 28px;
-                    background: i == root.index ? Theme.accent-wash : item-touch.has-hover ? Theme.hover : transparent;
+                    background: i == root.index ? Theme.accent-wash : i == root.highlighted ? Theme.hover : transparent;
+                    border-width: i == root.highlighted ? 1px : 0px;
+                    border-color: Theme.accent;
                     Text {
                         x: 8px;
                         width: parent.width - 16px;
@@ -320,6 +353,11 @@ export component Choice inherits Rectangle {
                     }
                     item-touch := TouchArea {
                         mouse-cursor: pointer;
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.highlighted = i;
+                            }
+                        }
                         clicked => { root.picked(i); }
                     }
                 }
@@ -499,6 +537,11 @@ export component TextField inherits Rectangle {
         key-pressed(event) => {
             if (event.text == Key.Escape && root.clearable && root.text != "") {
                 root.clear();
+                return accept;
+            }
+            // One line of text has no use for them, so they leave the field like anywhere else.
+            if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                FocusMover.step(event.text == Key.DownArrow);
                 return accept;
             }
             reject
@@ -688,6 +731,7 @@ export component Rule inherits Rectangle {
 
 // A page's heading: title in the accent color plus an optional one-line intro.
 export component PageHeader inherits VerticalLayout {
+    horizontal-stretch: 1;
     in property <string> title;
     in property <string> intro;
     spacing: 6px;

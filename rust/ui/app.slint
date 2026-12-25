@@ -3,7 +3,7 @@
 // All state lives in Rust (`gui::app::App`); this file only lays it out and reports clicks.
 
 import { Theme } from "theme.slint";
-import { Body, Mono, Button, TextField, Scroller, PageHeader } from "widgets.slint";
+import { FocusMover, Body, Mono, Button, TextField, Scroller, PageHeader } from "widgets.slint";
 import { SettingItem, SettingsApi, SettingsList } from "settings.slint";
 import { SaveCard, PlayApi, PlayPage } from "play.slint";
 import { CampaignTile, SetupStep, CampaignsApi } from "campaigns.slint";
@@ -12,7 +12,7 @@ import { ModItem, ModsApi, ModsPage } from "mods.slint";
 import { BundledItem, RpuApi, RpuPage } from "rpu.slint";
 import { FolderLink, InfoLine, LauncherApi, LauncherPage } from "launcher.slint";
 
-export { Theme, SettingItem, SettingsApi, SaveCard, PlayApi, CampaignTile, SetupStep, CampaignsApi, SearchHit, SearchApi, ModItem, ModsApi, BundledItem, RpuApi, FolderLink, InfoLine, LauncherApi }
+export { Theme, FocusMover, SettingItem, SettingsApi, SaveCard, PlayApi, CampaignTile, SetupStep, CampaignsApi, SearchHit, SearchApi, ModItem, ModsApi, BundledItem, RpuApi, FolderLink, InfoLine, LauncherApi }
 
 export struct NavItem {
     key: string,
@@ -138,8 +138,6 @@ export component AppWindow inherits Window {
     callback dialog-confirm();
     callback dialog-cancel();
     callback open-releases();
-    // Up/Down outside a control move focus like Shift+Tab/Tab (Rust re-dispatches the key).
-    callback move-focus(bool);
 
     public function copy-to-clipboard(text: string) {
         clipboard-helper.text = text;
@@ -152,6 +150,13 @@ export component AppWindow inherits Window {
     changed current => {
         scroller.content-y = 0;
     }
+    // A closing dialog takes the focus with it, and shortcuts need something focused.
+    forward-focus: keys;
+    changed dialog-open => {
+        if (!root.dialog-open) {
+            keys.focus();
+        }
+    }
 
     clipboard-helper := TextInput {
         visible: false;
@@ -162,11 +167,11 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.DownArrow) {
-                root.move-focus(true);
+                FocusMover.step(true);
                 return accept;
             }
             if (event.text == Key.UpArrow) {
-                root.move-focus(false);
+                FocusMover.step(false);
                 return accept;
             }
             if (event.text == Key.F5) {
@@ -338,7 +343,6 @@ export component AppWindow inherits Window {
                             PageHeader {
                                 title: root.page-title;
                                 intro: root.page-note;
-                                horizontal-stretch: 1;
                             }
                             if root.page-changed > 0 || root.only-changed: VerticalLayout {
                                 alignment: start;
