@@ -9,7 +9,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::backend::keys::dik_label;
-use crate::backend::schema::Setting;
+use crate::backend::schema::{Page, Setting, SettingGroup};
 use crate::gui::app::{App, with_app};
 use crate::gui::keys::{is_delete, modifier_dik, to_dik};
 use crate::gui::{AppWindow, SettingItem, SettingsApi};
@@ -30,29 +30,109 @@ pub fn setting_matches(s: &Setting, search: &str) -> bool {
     format!("{} {} {} {} {}", s.label, s.help, s.note, s.key, options.join(" ")).to_lowercase().contains(search)
 }
 
-/// How many of `groups`' settings match `search` - the sidebar's hit count.
-pub fn count_matches(groups: &[(String, Vec<Setting>)], search: &str) -> usize {
-    groups.iter().flat_map(|(_, settings)| settings.iter()).filter(|s| setting_matches(s, search)).count()
+/// The rows for the schema pages called `page_names`, each with its own intro line.
+pub fn page_rows(app: &mut App, page_names: &[&str]) -> Vec<SettingItem> {
+    let mut all = Vec::new();
+    for page in app.schema_pages(page_names) {
+        if !page.intro.is_empty() {
+            all.push(SettingItem { kind: "intro".into(), help: page.intro.clone().into(), ..Default::default() });
+        }
+        all.extend(rows(app, &page.groups));
+    }
+    all
 }
 
-/// The rows for the schema pages called `page_names`, filtered by `search` (lowercased).
-pub fn items(app: &mut App, page_names: &[&str], search: &str) -> Vec<SettingItem> {
+/// The settings marked `essential` in the schemas, one group per page they come from.
+pub fn essentials(app: &App) -> Vec<SettingGroup> {
+    gather(&app.store.catalog.pages, |s| s.essential)
+}
+
+/// Every setting matching `search` (lowercased), one group per page they come from.
+pub fn matching(app: &App, search: &str) -> Vec<SettingGroup> {
+    gather(&app.store.catalog.pages, |s| setting_matches(s, search))
+}
+
+fn gather(pages: &[Page], wanted: impl Fn(&Setting) -> bool) -> Vec<SettingGroup> {
+    pages
+        .iter()
+        .map(|page| {
+            let settings = page.groups.iter().flat_map(|(_, settings)| settings).filter(|s| wanted(s)).cloned();
+            (page.name.clone(), settings.collect::<Vec<_>>())
+        })
+        .filter(|(_, settings)| !settings.is_empty())
+        .collect()
+}
+
+/// Whether a setting's value differs from its default (so it can be reset).
+fn is_changed(app: &App, s: &Setting) -> bool {
+    app.store.file_ok(s) && app.store.default_of(s).is_some_and(|d| d != app.store.value(&s.id()))
+}
+
+pub fn count_changed(app: &App, groups: &[SettingGroup]) -> usize {
+    groups.iter().flat_map(|(_, settings)| settings).filter(|s| is_changed(app, s)).count()
+}
+
+pub fn keep_changed(app: &App, groups: Vec<SettingGroup>) -> Vec<SettingGroup> {
+    groups
+        .into_iter()
+        .map(|(name, settings)| (name, settings.into_iter().filter(|s| is_changed(app, s)).collect::<Vec<_>>()))
+        .filter(|(_, settings)| !settings.is_empty())
+        .collect()
+}
+
+/// Why some of these settings are greyed out: one line per config file that isn't there yet.
+fn locked_notes(app: &App, groups: &[SettingGroup]) -> Vec<String> {
+    let mut missing: Vec<&str> = groups
+        .iter()
+        .flat_map(|(_, settings)| settings)
+        .filter(|s| !app.store.file_ok(s))
+        .map(|s| s.file.as_str())
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if !missing.is_empty() && !app.is_ready() {
+        return vec![format!(
+            "These settings unlock once {} is set up. The Play page shows what's left to do.",
+            app.campaign.name
+        )];
+    }
+    missing
+        .into_iter()
+        .map(|file| {
+            let path = app.store.catalog.files.get(file).cloned().unwrap_or_else(|| file.to_string());
+            if file == "cfg" {
+                "These settings unlock after the game has run once, because that's when it creates its settings file \
+                 (fallout2.cfg). Press Play, quit from the main menu, then open the launcher again."
+                    .to_string()
+            } else {
+                format!("Some settings here are off because {path} is missing from the campaign's folder.")
+            }
+        })
+        .collect()
+}
+
+/// The flat row list for `groups`, opened by a note if any of them can't be edited yet.
+pub fn rows(app: &mut App, groups: &[SettingGroup]) -> Vec<SettingItem> {
     let mut rows = Vec::new();
-    for page in app.schema_pages(page_names) {
-        if search.is_empty() && !page.intro.is_empty() {
-            rows.push(SettingItem { kind: "intro".into(), help: page.intro.clone().into(), ..Default::default() });
+    for note in locked_notes(app, groups) {
+        rows.push(SettingItem { kind: "locked".into(), help: note.into(), ..Default::default() });
+    }
+    for (group, settings) in groups {
+        // Said once per group when it's true for all of it, and per setting otherwise.
+        let all_shared = settings.iter().all(|s| s.shared);
+        let help = if all_shared { "Shared by all your campaigns" } else { "" };
+        rows.push(SettingItem {
+            kind: "group".into(),
+            label: group.to_uppercase().into(),
+            help: help.into(),
+            ..Default::default()
+        });
+        for (i, s) in settings.iter().enumerate() {
+            let mut item = row(app, s, i == 0);
+            item.shared = s.shared && !all_shared;
+            rows.push(item);
         }
-        for (group, settings) in &page.groups {
-            let matched: Vec<&Setting> = settings.iter().filter(|s| setting_matches(s, search)).collect();
-            if matched.is_empty() {
-                continue;
-            }
-            rows.push(SettingItem { kind: "group".into(), label: group.to_uppercase().into(), ..Default::default() });
-            for (i, s) in matched.into_iter().enumerate() {
-                rows.push(row(app, s, i == 0));
-            }
-            rows.push(SettingItem { kind: "end".into(), ..Default::default() });
-        }
+        rows.push(SettingItem { kind: "end".into(), ..Default::default() });
     }
     rows
 }
@@ -68,16 +148,15 @@ fn row(app: &mut App, s: &Setting, first: bool) -> SettingItem {
         }
         None => true,
     };
-    let default = app.store.default_of(s);
+    let can_reset = is_changed(app, s);
     let mut item = SettingItem {
         kind: known_kind(&s.kind).into(),
         id: id.clone().into(),
         label: s.label.clone().into(),
         help: s.help.clone().into(),
         note: s.note.clone().into(),
-        shared: s.shared,
         enabled: file_ok && enabled_by_dep,
-        can_reset: file_ok && default.as_deref().is_some_and(|d| d != value),
+        can_reset,
         first,
         value: value.clone().into(),
         error: app.setting_errors.get(&id).cloned().unwrap_or_default().into(),
@@ -314,6 +393,28 @@ fn captured(app: &mut App, id: &str, text: &str, ctrl: bool, alt: bool, shift: b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::paths::Paths;
+    use crate::backend::schema::load_catalog;
+
+    #[test]
+    fn essentials_come_from_the_schemas_and_stay_few() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = load_catalog(&Paths::new(tmp.path().to_path_buf()));
+        let groups = gather(&catalog.pages, |s| s.essential);
+        let names: Vec<&str> = groups.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Display", "Gameplay", "Combat & Balance", "Audio"]);
+        let count: usize = groups.iter().map(|(_, settings)| settings.len()).sum();
+        assert!((8..=15).contains(&count), "{count} essentials");
+    }
+
+    #[test]
+    fn search_gathers_matches_from_every_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = load_catalog(&Paths::new(tmp.path().to_path_buf()));
+        let groups = gather(&catalog.pages, |s| setting_matches(s, "ammo"));
+        assert!(groups.len() > 1, "{groups:?}");
+        assert_eq!(gather(&catalog.pages, |s| setting_matches(s, "no such setting")).len(), 0);
+    }
 
     #[test]
     fn volume_round_trips_through_percent() {

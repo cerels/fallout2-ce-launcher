@@ -70,6 +70,8 @@ enabled_if = { setting = "mymod:main:faster_reload", equals = ["1"] }
 - `requires_engine = "<setting name>"` hides a setting unless the installed `fallout2-ce` binary
   knows that setting. This is for options added in newer CE releases. An option entry can take
   the same as a third element: `["2", "Label", "<setting name>"]`.
+- `essential = true` also shows a setting on the Essentials page. It's meant for the core engine
+  schemas and used sparingly; mods should leave it out.
 - `not_settings = ["mods/data.ini"]` marks `.ini` files that hold data rather than player settings,
   so they don't get a generated tab.
 

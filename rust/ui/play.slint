@@ -1,9 +1,9 @@
-// The Play page: what the launch button will start, and the saves to pick from. The
-// selected save gets a large preview with its Back up / Export / Delete actions, so
-// managing a save and choosing how to start never share the same row.
+// The Play page: pick a campaign, then a save. The picked save is shown once, next to the
+// button that starts it. Until the campaign can be played, its setup steps take that place.
 
 import { Theme } from "theme.slint";
-import { Body, Muted, Small, Mono, Button, Panel, PageHeader } from "widgets.slint";
+import { Muted, Small, Mono, Button, Panel } from "widgets.slint";
+import { CampaignsApi, CampaignTiles, SetupPanel, ManageButton, ManagePanel } from "campaigns.slint";
 
 export struct SaveCard {
     slot: int,
@@ -22,11 +22,15 @@ export global PlayApi {
     in property <[SaveCard]> saves;
     in property <SaveCard> selected;
     in property <bool> has-selected;
-    // "continue", "menu" or "slot"
-    in property <string> mode;
-    callback choose-mode(string);
+    // The picked save is the newest one.
+    in property <bool> latest;
+    in property <string> launch-label;
+    // The launch button takes the keyboard focus once, when the window opens.
+    in-out property <bool> take-focus: true;
     callback select(int);
+    callback play();
     callback play-now(int);
+    callback play-menu();
     callback back-up(int);
     callback export(int);
     callback delete(int);
@@ -35,6 +39,7 @@ export global PlayApi {
 component Thumbnail inherits Rectangle {
     in property <image> source;
     in property <bool> has-image;
+    in property <string> placeholder: "[NO PREVIEW]";
     background: Theme.inset;
     border-radius: Theme.radius-small;
     clip: true;
@@ -46,7 +51,7 @@ component Thumbnail inherits Rectangle {
         image-rendering: pixelated;
     }
     if !root.has-image: Mono {
-        text: "[NO PREVIEW]";
+        text: root.placeholder;
         color: Theme.faint;
         font-size: 11px;
         horizontal-alignment: center;
@@ -54,26 +59,34 @@ component Thumbnail inherits Rectangle {
     }
 }
 
-component SaveTile inherits Rectangle {
+component SaveRow inherits Rectangle {
     in property <SaveCard> save;
-    background: save.selected ? Theme.accent-wash : touch.has-hover ? Theme.hover : Theme.raised;
-    border-radius: Theme.radius;
-    border-width: focus.has-focus || save.selected ? 2px : 1px;
-    border-color: focus.has-focus ? Theme.strong : save.selected ? Theme.accent : Theme.line;
+    height: 56px;
+    background: save.selected ? Theme.accent-wash : touch.has-hover ? Theme.hover : transparent;
+    border-radius: Theme.radius-small;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.strong;
     accessible-role: button;
     accessible-label: save.name + ", " + save.location + ", slot " + save.slot;
+    accessible-action-default => { PlayApi.select(save.slot); }
 
-    VerticalLayout {
-        padding: 10px;
-        spacing: 4px;
-        alignment: start;
+    HorizontalLayout {
+        padding: 6px;
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 14px;
         Thumbnail {
-            height: (parent.width - 20px) * 133 / 224;
+            width: 74px;
             source: save.thumb;
             has-image: save.has-thumb;
+            placeholder: "[--]";
+            horizontal-stretch: 0;
         }
-        HorizontalLayout {
-            spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 3;
+            preferred-width: 0;
             Text {
                 text: save.name;
                 font-family: Theme.sans;
@@ -81,28 +94,42 @@ component SaveTile inherits Rectangle {
                 font-size: Theme.body;
                 color: Theme.strong;
                 overflow: elide;
-                horizontal-stretch: 1;
             }
-            Mono {
-                text: "#" + save.slot;
-                font-size: 12px;
+            if save.description != "": Text {
+                text: save.description;
+                font-family: Theme.sans;
+                font-size: Theme.small;
                 color: Theme.muted;
-                horizontal-stretch: 0;
+                overflow: elide;
             }
         }
         Text {
             text: save.location;
             font-family: Theme.sans;
-            font-size: Theme.small;
-            color: Theme.accent;
+            font-size: Theme.body;
+            color: Theme.text;
+            vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 2;
+            preferred-width: 0;
         }
         Text {
-            text: save.date + " · " + save.ago;
+            text: save.ago;
             font-family: Theme.sans;
-            font-size: Theme.small;
+            font-size: Theme.body;
             color: Theme.muted;
+            vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 92px;
+            preferred-width: 0;
+        }
+        Mono {
+            width: 32px;
+            text: "#" + save.slot;
+            color: Theme.muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
         }
     }
     focus := FocusScope {
@@ -124,113 +151,144 @@ component SaveTile inherits Rectangle {
     }
 }
 
-export component PlayPage inherits VerticalLayout {
-    spacing: 18px;
-
-    PageHeader {
-        title: "Play";
+component SaveDetails inherits HorizontalLayout {
+    spacing: 22px;
+    Thumbnail {
+        // The size the game stores its thumbnails at.
+        width: 224px;
+        height: 133px;
+        source: PlayApi.selected.thumb;
+        has-image: PlayApi.selected.has-thumb;
+        horizontal-stretch: 0;
     }
-
-    Panel {
-        title: "START";
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        Mono {
+            text: PlayApi.latest ? "LATEST SAVE" : "PICKED SAVE";
+            color: Theme.accent;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        Text {
+            text: PlayApi.selected.name;
+            font-family: Theme.sans;
+            font-weight: 700;
+            font-size: 22px;
+            color: Theme.strong;
+            overflow: elide;
+        }
+        Text {
+            text: PlayApi.selected.location + (PlayApi.selected.description == "" ? "" : ": " + PlayApi.selected.description);
+            font-family: Theme.sans;
+            font-size: Theme.body;
+            color: Theme.text;
+            overflow: elide;
+        }
+        Text {
+            text: PlayApi.selected.date + ", slot " + PlayApi.selected.slot + ", saved " + PlayApi.selected.ago;
+            font-family: Theme.sans;
+            font-size: Theme.body;
+            color: Theme.muted;
+            overflow: elide;
+        }
+        Rectangle { height: 4px; }
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
             Button {
-                text: "Continue latest save";
-                kind: PlayApi.mode == "continue" ? "primary" : "normal";
-                enabled: PlayApi.saves.length > 0;
-                clicked => { PlayApi.choose-mode("continue"); }
+                text: "Back up";
+                compact: true;
+                accessible-description: "Copy this save to backup/launcher/saves";
+                clicked => { PlayApi.back-up(PlayApi.selected.slot); }
             }
             Button {
-                text: "Start at main menu";
-                kind: PlayApi.mode == "menu" ? "primary" : "normal";
-                clicked => { PlayApi.choose-mode("menu"); }
+                text: "Export…";
+                compact: true;
+                accessible-description: "Save this slot as a zip file";
+                clicked => { PlayApi.export(PlayApi.selected.slot); }
             }
-        }
-        if PlayApi.mode == "menu": Muted {
-            text: "The game opens at its main menu: start a new game, load a save, or change options in-game.";
-        }
-        if PlayApi.mode != "menu" && PlayApi.has-selected: HorizontalLayout {
-            spacing: 18px;
-            Thumbnail {
-                width: 336px;
-                height: 200px;
-                source: PlayApi.selected.thumb;
-                has-image: PlayApi.selected.has-thumb;
-                horizontal-stretch: 0;
-            }
-            VerticalLayout {
-                spacing: 6px;
-                alignment: start;
-                Text {
-                    text: PlayApi.selected.name;
-                    font-family: Theme.sans;
-                    font-weight: 700;
-                    font-size: 18px;
-                    color: Theme.strong;
-                }
-                Text {
-                    text: PlayApi.selected.location;
-                    font-family: Theme.sans;
-                    font-size: Theme.body;
-                    color: Theme.accent;
-                }
-                if PlayApi.selected.description != "": Muted {
-                    text: "“" + PlayApi.selected.description + "”";
-                }
-                Muted {
-                    text: PlayApi.selected.date + " · slot " + PlayApi.selected.slot + " · saved " + PlayApi.selected.ago;
-                }
-                Rectangle { height: 6px; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Button {
-                        text: "Back up";
-                        compact: true;
-                        accessible-description: "Copy this save to backup/launcher/saves";
-                        clicked => { PlayApi.back-up(PlayApi.selected.slot); }
-                    }
-                    Button {
-                        text: "Export…";
-                        compact: true;
-                        accessible-description: "Save this slot as a zip file";
-                        clicked => { PlayApi.export(PlayApi.selected.slot); }
-                    }
-                    Button {
-                        text: "Delete…";
-                        kind: "danger";
-                        compact: true;
-                        clicked => { PlayApi.delete(PlayApi.selected.slot); }
-                    }
-                }
+            Button {
+                text: "Delete…";
+                kind: "danger";
+                compact: true;
+                clicked => { PlayApi.delete(PlayApi.selected.slot); }
             }
         }
     }
+}
 
-    Panel {
-        title: "SAVED GAMES";
-        note: PlayApi.saves.length == 0 ? "" : PlayApi.saves.length == 1 ? "1 save" : PlayApi.saves.length + " saves";
-        if PlayApi.saves.length == 0: Muted {
-            text: "No saves yet. Start at the main menu and create a character, and your saves show up here.";
+component LaunchPanel inherits Panel {
+    if PlayApi.has-selected: SaveDetails { }
+    if !PlayApi.has-selected: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: "Ready for a new game";
+            font-family: Theme.sans;
+            font-weight: 700;
+            font-size: 22px;
+            color: Theme.strong;
         }
-        if PlayApi.saves.length > 0: Small {
-            text: "Pick a save to load it instead of the latest one. Double-click starts it right away.";
+        Muted {
+            text: "The game opens at its main menu. Your saves show up here once you have some.";
         }
-        if PlayApi.saves.length > 0: grid := Rectangle {
-            property <length> gap: 12px;
-            property <length> tile-width: 236px;
-            property <length> tile-height: 214px;
-            property <int> columns: max(1, floor((self.width + self.gap) / (self.tile-width + self.gap)));
-            height: ceil(PlayApi.saves.length / self.columns) * (self.tile-height + self.gap) - self.gap;
-            for save[i] in PlayApi.saves: SaveTile {
-                save: save;
-                x: mod(i, grid.columns) * (grid.tile-width + grid.gap);
-                y: floor(i / grid.columns) * (grid.tile-height + grid.gap);
-                width: grid.tile-width;
-                height: grid.tile-height;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: end;
+            horizontal-stretch: 0;
+            ManageButton { }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if PlayApi.has-selected: VerticalLayout {
+            alignment: end;
+            horizontal-stretch: 0;
+            Button {
+                text: "Main menu";
+                accessible-description: "Start the game at its main menu, without loading a save";
+                clicked => { PlayApi.play-menu(); }
             }
+        }
+        launch := Button {
+            width: 260px;
+            large: true;
+            kind: "primary";
+            text: PlayApi.launch-label;
+            horizontal-stretch: 0;
+            clicked => { PlayApi.play(); }
+        }
+    }
+    // Not in `init`: before the first layout, focusing the button scrolls the page to a made-up
+    // position.
+    Timer {
+        interval: 50ms;
+        running: PlayApi.take-focus;
+        triggered => {
+            PlayApi.take-focus = false;
+            launch.focus-me();
+        }
+    }
+}
+
+export component PlayPage inherits VerticalLayout {
+    spacing: 18px;
+
+    CampaignTiles { }
+    if CampaignsApi.ready: LaunchPanel { }
+    if !CampaignsApi.ready: SetupPanel { }
+    if CampaignsApi.installed && CampaignsApi.manage-open: ManagePanel { }
+    if PlayApi.saves.length > 0: Panel {
+        title: "SAVED GAMES";
+        note: PlayApi.saves.length == 1 ? "1 save" : PlayApi.saves.length + " saves";
+        VerticalLayout {
+            spacing: 2px;
+            for save in PlayApi.saves: SaveRow {
+                save: save;
+            }
+        }
+        if CampaignsApi.ready: Small {
+            text: "Double-click a save to start it right away.";
         }
     }
 }

@@ -23,6 +23,7 @@ use backend::ini_file::IniFile;
 use backend::launch::{exec_game, game_args, launcher_prefs};
 use backend::log;
 use backend::paths::Paths;
+use backend::readiness::{Readiness, readiness};
 
 /// Pre-cropped, background-removed Vault Boy-on-a-nuke art, baked in as raw RGBA at build
 /// time (not a PNG) so the window icon doesn't need an image-decoding dependency.
@@ -65,6 +66,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     if argv.iter().any(|a| a == "--no-ui") {
         show = false;
+    }
+    // Skipping the window only makes sense when there's a game to start instead.
+    if !show && readiness(&paths, campaign) != Readiness::Ready {
+        log::info(format_args!("{} isn't ready to play, showing the launcher window", campaign.name));
+        show = true;
     }
 
     if !show {

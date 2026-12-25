@@ -15,6 +15,7 @@ Settled going in (see ADR 0008 for the "why"):
 - No simulated CRT artifacts (scanlines/glow/vignette/flicker).
 - Hybrid type: monospace for structural chrome, Inter for dense body/help text.
 - Campaign switcher stays the dropdown it is today - not promoted to stacked dock tabs.
+  (Since reversed: campaigns are tiles on the Play page, see [ADR 0018](adr/0018-play-page-is-the-front-door.md).)
 - Bracket-text sigils for iconography (`[SYS]`, `[!]`), no icon font.
 - Out of scope: custom window chrome ("window controls"), a real Save Backups feature - see
   ADR 0008's "Explicitly out of scope."

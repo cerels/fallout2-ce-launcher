@@ -1,115 +1,316 @@
-// The Campaigns page: one full-width card per campaign, each with a status tag and one
-// main action (Install or Switch). Maintenance actions sit beside it; Uninstall is red.
+// The campaign parts of the Play page: the row of campaign tiles, the setup steps shown until
+// the active campaign can be played, and the Manage panel with its maintenance actions.
 
 import { Theme } from "theme.slint";
-import { Body, Muted, Small, Mono, Button, Tag, Spinner, TextField, PageHeader } from "widgets.slint";
+import { Body, Muted, Small, Button, Mono, Spinner, TextField, Panel } from "widgets.slint";
 
-export struct CampaignCard {
+export struct CampaignTile {
     id: string,
-    badge: string,
     name: string,
-    description: string,
-    cover: image,
-    accent: color,
-    // "active", "installed" or "missing"
     status: string,
+    // The status needs the player to do something.
+    warn: bool,
+    installed: bool,
+    current: bool,
+    cover: image,
+}
+
+export struct SetupStep {
+    // What the step's button does: "install", "fallout1", "screen", or "" for no button.
+    kind: string,
+    title: string,
+    detail: string,
+    done: bool,
+    // The step to do now; later ones are shown but can't be started.
+    active: bool,
     busy: bool,
     stage: string,
-    update: string,
-    // Et Tu only: installed, so the Fallout 1 data step applies.
-    show-f1: bool,
-    f1-done: bool,
-    can-add-to-steam: bool,
 }
 
 // Filled and handled by `gui::pages::campaigns`.
 export global CampaignsApi {
-    in property <[CampaignCard]> cards;
+    in property <[CampaignTile]> tiles;
+    // The active campaign.
+    in property <string> name;
+    in property <bool> installed;
+    in property <bool> ready;
+    in property <bool> busy;
+    in property <string> stage;
+    in property <string> setup-title;
+    in property <[SetupStep]> steps;
+    in property <string> update;
+    in property <bool> can-add-to-steam;
+    // Et Tu only: the launch option for Fallout 1's own Steam entry ("" otherwise).
+    in property <string> steam-option;
+    in-out property <bool> manage-open;
     in-out property <string> f1-path;
     in property <string> f1-error;
-    in property <bool> f1-busy;
-    in property <string> f1-stage;
-    in property <string> ettu-steam-option;
-    callback install(string);
-    callback switch(string);
-    callback check-update(string);
-    callback verify(string);
-    callback uninstall(string);
-    callback add-to-steam(string);
+    callback select(string);
+    callback install();
+    callback check-update();
+    callback verify();
+    callback uninstall();
+    callback add-to-steam();
+    callback choose-screen();
     callback f1-browse();
     callback f1-extract();
+    callback f1-already-done();
     callback copy(string);
 }
 
-component Fallout1Step inherits VerticalLayout {
-    in property <CampaignCard> card;
+component Tile inherits Rectangle {
+    in property <CampaignTile> tile;
+    background: Theme.panel;
+    border-radius: Theme.radius;
+    clip: true;
+    accessible-role: button;
+    accessible-label: tile.name + ", " + tile.status;
+    accessible-action-default => { CampaignsApi.select(tile.id); }
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: tile.cover;
+        // The helmet band of the 600x900 cover art.
+        source-clip-y: 120;
+        source-clip-height: 380;
+        image-fit: cover;
+        opacity: !tile.installed ? 0.25 : tile.current || touch.has-hover ? 0.75 : 0.5;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, Theme.void.transparentize(100%) 25%, Theme.void.transparentize(8%) 85%);
+    }
+    VerticalLayout {
+        padding: 12px;
+        padding-bottom: 10px;
+        alignment: end;
+        spacing: 2px;
+        Text {
+            text: tile.name;
+            font-family: Theme.mono;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.strong;
+            overflow: elide;
+        }
+        Text {
+            text: tile.status;
+            font-family: Theme.sans;
+            font-size: Theme.small;
+            color: tile.warn ? Theme.warning : Theme.text;
+            overflow: elide;
+        }
+    }
+    // Drawn last so the cover never hides the frame.
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: focus.has-focus || tile.current ? 2px : 1px;
+        border-color: focus.has-focus ? Theme.strong : tile.current ? Theme.accent : Theme.line-strong;
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                CampaignsApi.select(tile.id);
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus.focus();
+            CampaignsApi.select(tile.id);
+        }
+    }
+}
+
+export component CampaignTiles inherits Rectangle {
+    property <length> gap: 12px;
+    // Two by two in a narrow window, where four across would cut the names short.
+    property <int> columns: self.width < 660px ? 2 : 4;
+    property <length> tile-width: (self.width - (self.columns - 1) * self.gap) / self.columns;
+    property <length> tile-height: self.columns == 2 ? 84px : 124px;
+    height: self.columns == 2 ? 2 * self.tile-height + self.gap : self.tile-height;
+    for tile[i] in CampaignsApi.tiles: Tile {
+        tile: tile;
+        x: mod(i, root.columns) * (root.tile-width + root.gap);
+        y: floor(i / root.columns) * (root.tile-height + root.gap);
+        width: root.tile-width;
+        height: root.tile-height;
+    }
+}
+
+component Fallout1Data inherits VerticalLayout {
     spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        TextField {
+            text <=> CampaignsApi.f1-path;
+            placeholder: "/path/to/Fallout 1/MASTER.DAT";
+            label: "Fallout 1 MASTER.DAT path";
+        }
+        Button {
+            text: "Browse…";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.f1-browse(); }
+        }
+        Button {
+            text: "Extract";
+            kind: "primary";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.f1-extract(); }
+        }
+    }
+    if CampaignsApi.f1-error != "": Small {
+        text: CampaignsApi.f1-error;
+        color: Theme.danger;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Small {
+            text: "Extracted it yourself already?";
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+        Button {
+            text: "Mark as done";
+            compact: true;
+            clicked => { CampaignsApi.f1-already-done(); }
+        }
+    }
+}
+
+component StepRow inherits VerticalLayout {
+    in property <SetupStep> step;
+    in property <int> number;
+    spacing: 12px;
 
     Rectangle {
         height: 1px;
         background: Theme.line;
     }
-    if card.f1-done: HorizontalLayout {
-        spacing: 10px;
-        Tag {
-            text: "F1 DATA OK";
-            tone: Theme.success;
-        }
-        Muted {
-            text: "Fallout 1's data is extracted. Et Tu is ready to play.";
-            vertical-alignment: center;
-        }
-    }
-    if !card.f1-done: VerticalLayout {
-        spacing: 8px;
-        HorizontalLayout {
-            spacing: 10px;
-            Tag {
-                text: "ONE MORE STEP";
-                tone: Theme.warning;
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: start;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-width: 1px;
+                border-color: step.done ? Theme.success : step.active ? Theme.accent : Theme.line-strong;
+                border-radius: Theme.radius-small;
+                Mono {
+                    text: step.done ? "OK" : root.number;
+                    color: step.done ? Theme.success : step.active ? Theme.accent : Theme.muted;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            alignment: center;
             Body {
-                text: "Extract the data from a Fallout 1 copy you own. Point this at its MASTER.DAT.";
-                vertical-alignment: center;
+                text: step.title;
+                font-weight: 700;
+                color: step.done || step.active ? Theme.strong : Theme.muted;
             }
+            if step.detail != "": Muted {
+                text: step.detail;
+            }
+            if step.kind == "fallout1" && step.active && !step.busy: Fallout1Data { }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            TextField {
-                text <=> CampaignsApi.f1-path;
-                placeholder: "/path/to/Fallout 1/MASTER.DAT";
-                label: "Fallout 1 MASTER.DAT path";
-                enabled: !CampaignsApi.f1-busy;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            if step.busy: Spinner {
+                stage: step.stage;
             }
-            Button {
-                text: "Browse…";
-                enabled: !CampaignsApi.f1-busy;
-                horizontal-stretch: 0;
-                clicked => { CampaignsApi.f1-browse(); }
-            }
-            if !CampaignsApi.f1-busy: Button {
-                text: "Extract";
+            if !step.busy && step.active && step.kind == "install": Button {
+                text: "Install";
                 kind: "primary";
-                horizontal-stretch: 0;
-                clicked => { CampaignsApi.f1-extract(); }
+                clicked => { CampaignsApi.install(); }
             }
-            if CampaignsApi.f1-busy: Spinner {
-                stage: CampaignsApi.f1-stage;
-                horizontal-stretch: 0;
+            if step.kind == "screen": Button {
+                text: "Change";
+                clicked => { CampaignsApi.choose-screen(); }
             }
-        }
-        if CampaignsApi.f1-error != "": Small {
-            text: CampaignsApi.f1-error;
-            color: Theme.danger;
         }
     }
-    Small {
+}
+
+export component ManageButton inherits Button {
+    text: CampaignsApi.manage-open ? "Close manage" : "Manage…";
+    accessible-description: "Updates, file check, Steam and uninstall";
+    clicked => { CampaignsApi.manage-open = !CampaignsApi.manage-open; }
+}
+
+export component SetupPanel inherits Panel {
+    VerticalLayout {
+        spacing: 14px;
+        Text {
+            text: CampaignsApi.setup-title;
+            font-family: Theme.sans;
+            font-size: 20px;
+            font-weight: 700;
+            color: Theme.strong;
+            wrap: word-wrap;
+        }
+        for step[i] in CampaignsApi.steps: StepRow {
+            step: step;
+            number: i + 1;
+        }
+        if CampaignsApi.installed: HorizontalLayout {
+            alignment: end;
+            ManageButton { }
+        }
+    }
+}
+
+export component ManagePanel inherits Panel {
+    title: "MANAGE " + CampaignsApi.name.to-uppercase();
+    if CampaignsApi.busy: Spinner {
+        stage: CampaignsApi.stage;
+    }
+    if !CampaignsApi.busy: HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: CampaignsApi.update != "" ? "Update to " + CampaignsApi.update : "Check for updates";
+            kind: CampaignsApi.update != "" ? "primary" : "normal";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.check-update(); }
+        }
+        Button {
+            text: "Verify files";
+            accessible-description: "Look for missing or damaged files";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.verify(); }
+        }
+        if CampaignsApi.can-add-to-steam: Button {
+            text: "Add to Steam…";
+            accessible-description: "Add this launcher to Steam as a non-Steam game that opens this campaign";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.add-to-steam(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Uninstall…";
+            kind: "danger";
+            horizontal-stretch: 0;
+            clicked => { CampaignsApi.uninstall(); }
+        }
+    }
+    if CampaignsApi.steam-option != "": Small {
         text: "To open Et Tu from Fallout 1's own Steam entry, paste this into its Properties → General → Launch Options:";
     }
-    HorizontalLayout {
+    if CampaignsApi.steam-option != "": HorizontalLayout {
         spacing: 8px;
         TextField {
-            value: CampaignsApi.ettu-steam-option;
+            value: CampaignsApi.steam-option;
             read-only: true;
             mono: true;
             label: "Steam launch option for Et Tu";
@@ -117,124 +318,7 @@ component Fallout1Step inherits VerticalLayout {
         Button {
             text: "Copy";
             horizontal-stretch: 0;
-            clicked => { CampaignsApi.copy(CampaignsApi.ettu-steam-option); }
+            clicked => { CampaignsApi.copy(CampaignsApi.steam-option); }
         }
-    }
-}
-
-component CampaignPanel inherits Rectangle {
-    in property <CampaignCard> card;
-    background: Theme.panel;
-    border-width: 1px;
-    border-color: card.status == "active" ? card.accent.transparentize(40%) : Theme.line;
-    border-radius: Theme.radius;
-
-    HorizontalLayout {
-        padding: 18px;
-        spacing: 18px;
-        VerticalLayout {
-            alignment: start;
-            horizontal-stretch: 0;
-            Rectangle {
-                width: 96px;
-                height: 144px;
-                border-radius: Theme.radius-small;
-                clip: true;
-                Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: card.cover;
-                    image-fit: cover;
-                    opacity: card.status == "missing" ? 0.55 : 1;
-                }
-            }
-        }
-        VerticalLayout {
-            spacing: 10px;
-            alignment: start;
-            HorizontalLayout {
-                spacing: 10px;
-                Mono {
-                    text: "[" + card.badge + "]";
-                    color: card.accent;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                Mono {
-                    text: card.name;
-                    color: Theme.strong;
-                    font-weight: 700;
-                    font-size: 16px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                if card.update != "": Tag {
-                    text: "UPDATE " + card.update;
-                    tone: Theme.warning;
-                }
-                Tag {
-                    text: card.status == "active" ? "ACTIVE" : card.status == "installed" ? "INSTALLED" : "NOT INSTALLED";
-                    tone: card.status == "active" ? card.accent : card.status == "installed" ? Theme.text : Theme.muted;
-                }
-            }
-            Muted {
-                text: card.description;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                if card.status == "missing" && !card.busy: Button {
-                    text: "Install";
-                    kind: "primary";
-                    clicked => { CampaignsApi.install(card.id); }
-                }
-                if card.status == "installed": Button {
-                    text: "Switch to " + card.name;
-                    kind: "primary";
-                    clicked => { CampaignsApi.switch(card.id); }
-                }
-                if card.busy: Spinner {
-                    stage: card.stage;
-                }
-                if card.status != "missing" && !card.busy: Button {
-                    text: card.update != "" ? "Update to " + card.update : "Check for updates";
-                    kind: card.update != "" ? "primary" : "normal";
-                    clicked => { CampaignsApi.check-update(card.id); }
-                }
-                if card.status != "missing" && !card.busy: Button {
-                    text: "Verify files";
-                    enabled: !(card.id == "ettu" && CampaignsApi.f1-busy);
-                    accessible-description: "Look for missing or damaged files";
-                    clicked => { CampaignsApi.verify(card.id); }
-                }
-                if card.can-add-to-steam && !card.busy: Button {
-                    text: "Add to Steam…";
-                    accessible-description: "Add this launcher to Steam as a non-Steam game that opens this campaign";
-                    clicked => { CampaignsApi.add-to-steam(card.id); }
-                }
-                if card.status != "missing" && !card.busy: Button {
-                    text: "Uninstall…";
-                    kind: "danger";
-                    enabled: !(card.id == "ettu" && CampaignsApi.f1-busy);
-                    clicked => { CampaignsApi.uninstall(card.id); }
-                }
-            }
-            if card.show-f1: Fallout1Step {
-                card: card;
-            }
-        }
-    }
-}
-
-export component CampaignsPage inherits VerticalLayout {
-    spacing: 18px;
-    PageHeader {
-        title: "Campaigns";
-        intro: "Each campaign keeps its own settings, mods and saves. Switching loads them.";
-    }
-    for card in CampaignsApi.cards: CampaignPanel {
-        card: card;
     }
 }

@@ -1,5 +1,5 @@
 //! A campaign's own files as a whole: recording which files an install put down, checking
-//! them later ("Verify install"), and removing a campaign again ("Uninstall"). The
+//! them later ("Verify files"), and removing a campaign again ("Uninstall"). The
 //! per-campaign `*_install.rs` modules only know how to download and unpack; this module
 //! never downloads anything. Repair is simply running that campaign's installer again.
 //! See `docs/adr/0016-campaign-uninstall-and-verify.md`.
@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::campaigns::Campaign;
 use super::dat::check_dat;
@@ -112,7 +113,7 @@ pub enum ProblemKind {
     DamagedArchive(String),
 }
 
-/// One thing "Verify install" found wrong.
+/// One thing "Verify files" found wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     /// Relative to the campaign root.
@@ -225,6 +226,15 @@ pub fn save_slot_count(paths: &Paths, campaign: &Campaign) -> usize {
         .flatten()
         .filter(|e| e.path().is_dir() && e.file_name().to_string_lossy().to_lowercase().starts_with("slot"))
         .count()
+}
+
+/// When the campaign was last saved in, judged by its newest `SAVE.DAT`.
+pub fn newest_save(paths: &Paths, campaign: &Campaign) -> Option<SystemTime> {
+    let slots = std::fs::read_dir(saves_dir(paths, campaign)?).ok()?;
+    slots
+        .flatten()
+        .filter_map(|slot| paths.ci_path("SAVE.DAT", Some(&slot.path())).metadata().ok()?.modified().ok())
+        .max()
 }
 
 /// What `uninstall` left behind on purpose.

@@ -5,14 +5,14 @@ A settings/mod-manager launcher for Fallout 2 Community Edition and the total-co
 ## Language
 
 **Campaign**:
-One of the mutually-exclusive top-level games the launcher can run and manage: Vanilla/CE, Fallout et Tu, Fallout: Sonora, Fallout 2: Nevada. Picked via a switcher at the top-left badge; the launcher remembers the last one played.
+One of the mutually-exclusive top-level games the launcher can run and manage: Vanilla/CE, Fallout et Tu, Fallout: Sonora, Fallout 2: Nevada. Picked by its tile on the Play page; the launcher remembers the last installed one picked.
 _Avoid_: Mod (for Et Tu/Sonora/Nevada — they're whole separate games, not drop-in mods), Conversion (ambiguous with "total conversion" as a genre label), Game.
 
 **Campaign root**:
 The self-contained directory holding one campaign's engine binary, data archives, `mods/` folder and config files. For Vanilla/CE it's the launcher's own game folder (`GAME_DIR`); for Et Tu/Sonora/Nevada it's a dedicated subfolder underneath that same folder (e.g. `Fallout1in2/`, `Sonora/`, `Nevada/`), self-contained enough to coexist without colliding with the vanilla files sitting beside it.
 
 **Install manifest**:
-The list of files (and their sizes) a campaign's installer put down, saved as `.f2launcher-files.json` in the campaign root. "Verify install" checks a campaign against it; saves, `mods/`, settings and logs are never in it. For Vanilla/CE it lists only the CE engine files, never the player's own Fallout 2 game (see `docs/adr/0016-campaign-uninstall-and-verify.md`).
+The list of files (and their sizes) a campaign's installer put down, saved as `.f2launcher-files.json` in the campaign root. "Verify files" checks a campaign against it; saves, `mods/`, settings and logs are never in it. For Vanilla/CE it lists only the CE engine files, never the player's own Fallout 2 game (see `docs/adr/0016-campaign-uninstall-and-verify.md`).
 _Avoid_: Companion manifest (`mods/.f2launcher-rpu.json`, which is RPU's own record of its bundled companions).
 
 **RPU** (Restoration Project Updated):
@@ -41,10 +41,17 @@ _Avoid_: Regular mod (mod-provided settings, including any key bindings a mod de
 **Shareable campaign**:
 A campaign whose config uses the same file format as Vanilla/CE, so shared settings can sync into it. Now true of every campaign — Vanilla/CE, Et Tu, Sonora, Nevada — since all four run on fallout2-ce and its `fallout2.cfg` format (see `docs/adr/0011-sonora-onto-fallout2-ce.md`). Kept as its own concept rather than inlined as "every campaign," since a future campaign that genuinely uses a different engine/config format could reintroduce an exception.
 
+**Setup step**:
+One thing a campaign still needs (or already has) before it can be played, listed on the Play page in place of the launch button: the player's own game files, the campaign's install, Et Tu's Fallout 1 data. A campaign with none left is *ready*.
+
+**Essentials**:
+The settings page gathering the few core engine settings most players change, marked `essential = true` in their schema. They're the same settings as on their own pages, not copies (see `docs/adr/0018-play-page-is-the-front-door.md`).
+_Avoid_: Shared setting (a different property; a setting can be either, both or neither).
+
 **Badge**:
-The short bracket-text code (`F2`, `ET`, `SO`, `NV`) identifying a campaign everywhere in the terminal chrome — the sidebar switcher, the nav menu entries. Stays bracket-text by deliberate choice (see `docs/adr/0008-terminal-skin-escalation.md`).
+The short bracket-text code (`F2`, `ET`, `SO`, `NV`) identifying a campaign everywhere in the terminal chrome — the sidebar header. Stays bracket-text by deliberate choice (see `docs/adr/0008-terminal-skin-escalation.md`).
 _Avoid_: Cover art, icon, logo.
 
 **Cover art**:
-A campaign's own official promotional art (not drawn by this project), shown on its Campaigns-page card and, as a faded background wash, behind the sidebar nav. RPU has none of its own — its tab reuses CE's, since RPU isn't a separate campaign. Distinct from the badge, which it doesn't replace (see `docs/adr/0010-campaign-cover-art.md`).
+A campaign's own official promotional art (not drawn by this project), shown on its Play-page tile and, faded, behind the sidebar header. RPU has none of its own — its tab reuses CE's, since RPU isn't a separate campaign. Distinct from the badge, which it doesn't replace (see `docs/adr/0010-campaign-cover-art.md`).
 _Avoid_: Badge, Logo, Grid (SteamGridDB's own asset-type names, not this project's vocabulary).

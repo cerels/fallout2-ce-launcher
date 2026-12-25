@@ -288,6 +288,12 @@ pub fn extract_fallout1_data(paths: &Paths, master_dat: &Path) -> Result<(), Str
         return Err(message.to_string());
     }
 
+    mark_fallout1_data_extracted(paths)
+}
+
+/// Record that Fallout 1's data is in place: after extracting it here, or when the player says
+/// they already did it themselves (Et Tu's own UNDAT.EXE, say).
+pub fn mark_fallout1_data_extracted(paths: &Paths) -> Result<(), String> {
     let mut state = load_ettu_state(paths);
     state.insert("fallout1_data_extracted".to_string(), serde_json::Value::Bool(true));
     save_ettu_state(paths, &state).map_err(|e| e.to_string())

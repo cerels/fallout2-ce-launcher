@@ -1,5 +1,7 @@
 # Cover art on Campaigns-page cards, bracket badges stay
 
+Updated by [ADR 0018](0018-play-page-is-the-front-door.md): the cards are now tiles on the Play page.
+
 Status: accepted
 
 Each campaign (CE, Et Tu, Sonora, Nevada) now shows its own 600x900 cover on its Campaigns-page

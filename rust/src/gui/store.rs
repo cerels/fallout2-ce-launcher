@@ -27,7 +27,10 @@ impl Store {
     pub fn new(paths: &SharedPaths, catalog: Catalog) -> Self {
         let mut files = HashMap::new();
         for (fid, rel) in &catalog.files {
-            if let Ok(f) = IniFile::open(paths.ci_path(rel, None)) {
+            // The launcher's own settings live beside the launcher, not in a campaign's folder,
+            // and startup reads them from exactly there.
+            let path = if fid == "launcher" { paths.launcher_ini() } else { paths.ci_path(rel, None) };
+            if let Ok(f) = IniFile::open(path) {
                 files.insert(fid.clone(), f);
             }
         }
@@ -403,6 +406,19 @@ mod tests {
 
         let ce_cfg = std::fs::read_to_string(tmp.path().join("fallout2.cfg")).unwrap();
         assert!(ce_cfg.contains("master_volume=500"), "active campaign's own save must still succeed");
+    }
+
+    #[test]
+    fn launcher_settings_are_saved_where_startup_reads_them() {
+        let (tmp, paths) = ce_with_nevada_sibling();
+        paths.set_campaign_root(tmp.path().join("Nevada"));
+        let mut store = Store::new(&paths, load_catalog(&paths));
+
+        store.set("launcher:launcher:show_launcher", "0");
+        store.save(&paths).unwrap();
+
+        let prefs = crate::backend::launch::launcher_prefs(&paths).unwrap();
+        assert_eq!(prefs.get("launcher", "show_launcher").as_deref(), Some("0"));
     }
 
     #[test]

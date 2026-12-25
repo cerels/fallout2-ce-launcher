@@ -72,6 +72,8 @@ pub struct Setting {
     /// One player preference across every installed campaign that shares this file's
     /// config format, synced on save (see `docs/adr/0003-shared-settings-sync-on-save.md`).
     pub shared: bool,
+    /// One of the few settings most players touch: also shown on the Essentials page.
+    pub essential: bool,
 }
 
 impl Setting {
@@ -111,6 +113,7 @@ impl Setting {
             option_requires: HashMap::new(),
             optional: false,
             shared: false,
+            essential: false,
         }
     }
 
@@ -404,6 +407,7 @@ fn setting_from_toml(data: &toml::Value, group: &toml::Value, where_: &str, opti
         requires_engine: data.get("requires_engine").and_then(|v| v.as_str()).map(str::to_string),
         optional,
         shared: data.get("shared").and_then(toml::Value::as_bool).unwrap_or(false),
+        essential: data.get("essential").and_then(toml::Value::as_bool).unwrap_or(false),
         minimum: data.get("min").and_then(as_number).unwrap_or(DEFAULT_MINIMUM),
         maximum: data.get("max").and_then(as_number).unwrap_or(DEFAULT_MAXIMUM),
         step: data.get("step").and_then(as_number).unwrap_or(1.0),

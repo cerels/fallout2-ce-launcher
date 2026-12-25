@@ -61,7 +61,7 @@ fn about_lines(app: &App) -> Vec<InfoLine> {
             .map_or_default(|published| format!(", build from {}", &published[..published.len().min(10)]));
         format!("Fallout 2 Community Edition ({bin_name}){build}")
     } else if needs_ce_install(&app.paths) {
-        "Not installed yet. Press Install CE to download it.".to_string()
+        "Not installed yet. Install it from the Play page.".to_string()
     } else {
         format!("Not found ({bin_name} is missing)")
     };

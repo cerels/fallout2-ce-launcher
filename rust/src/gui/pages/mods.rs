@@ -40,7 +40,7 @@ pub struct ModsPage {
     pub(crate) rows: Vec<ModRow>,
     initial: Vec<(String, bool)>,
     pending_updates: HashMap<String, String>,
-    busy: HashSet<String>,
+    pub(crate) busy: HashSet<String>,
     checked_for_updates: bool,
 }
 
@@ -205,6 +205,22 @@ fn encode_latin1(s: &str) -> Vec<u8> {
 /// Restoration Project page, never here (`GLOSSARY.md`).
 fn rpu_owned(app: &App) -> HashSet<String> {
     if app.campaign.id == "ce" { crate::backend::rpu_install::owned_file_names(&app.paths) } else { HashSet::new() }
+}
+
+/// Mods whose name or description matches `search` (lowercased): name, description, and the
+/// page that manages it.
+pub(crate) fn matching(app: &App, search: &str) -> Vec<(String, String, &'static str)> {
+    let owned = rpu_owned(app);
+    app.mods
+        .rows
+        .iter()
+        .map(|row| {
+            let name = row.entry.as_ref().map_or_else(|| row.dat.clone(), |e| e.name.clone());
+            let page = if owned.contains(&row.dat.to_lowercase()) { "rpu" } else { "mods" };
+            (name, row.subtitle.clone(), page)
+        })
+        .filter(|(name, subtitle, _)| format!("{name} {subtitle}").to_lowercase().contains(search))
+        .collect()
 }
 
 /// Whether row `i` can be reordered on this page.
