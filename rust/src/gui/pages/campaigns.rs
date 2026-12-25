@@ -1,7 +1,7 @@
-//! The Campaigns page: install, switch between, and manage every campaign this launcher
-//! knows about (see `GLOSSARY.md`). The sidebar's switcher covers picking an installed one;
-//! this page is where a campaign is installed, updated, checked for missing or damaged files
-//! (`backend::campaign_files`), removed again, and where Et Tu gets its Fallout 1 data.
+//! The campaign parts of the Play page (see `GLOSSARY.md`): the tiles that switch between
+//! campaigns, the setup steps shown until the active one can be played (installing it, and Et
+//! Tu's Fallout 1 data), and the Manage panel, where it's updated, checked for missing or
+//! damaged files (`backend::campaign_files`) and removed again.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -14,21 +14,21 @@ use crate::backend::campaigns::{CAMPAIGNS, Campaign, by_id, installed_campaigns}
 use crate::backend::launch_option::steam_launch_option;
 use crate::backend::log;
 use crate::backend::paths::Paths;
+use crate::backend::readiness::{Readiness, readiness};
 use crate::backend::steam_shortcuts::add_campaign_to_steam;
 use crate::backend::{ce_install, ettu_install, nevada_install, sonora_install};
 use crate::gui::app::{App, ConfirmAction, with_app};
-use crate::gui::images::color_from_hex;
 use crate::gui::jobs::JobOutcome;
 use crate::gui::models::sync;
-use crate::gui::{AppWindow, CampaignCard, CampaignsApi};
+use crate::gui::pages::play::time_ago;
+use crate::gui::{AppWindow, CampaignTile, CampaignsApi, SetupStep};
 
 /// What each campaign is, in a player's words.
 fn description(id: &str) -> &'static str {
     match id {
-        "ce" => "The original Fallout 2, running on the Community Edition engine.",
+        "ce" => "Runs the original Fallout 2 on modern systems. Your own game files aren't changed.",
         "ettu" => {
-            "Fallout 1, rebuilt inside the Fallout 2 engine. It needs a copy of Fallout 1 you own: after \
-             installing, the launcher extracts its data once."
+            "Fallout 1, rebuilt inside the Fallout 2 engine. It also needs data from a copy of Fallout 1 you own."
         }
         "sonora" => "A standalone total conversion set in post-war Sonora, Mexico. No other game needed.",
         "nevada" => "A standalone total conversion set in Nevada (English translation). No other game needed.",
@@ -61,70 +61,175 @@ fn check_for_update_fn(id: &'static str) -> fn(&Paths) -> Option<String> {
 
 pub fn refresh(app: &mut App, window: &AppWindow) {
     let api = window.global::<CampaignsApi>();
-    if CAMPAIGNS.iter().any(|c| c.id == "ettu" && c.is_installed(&app.paths)) {
+    let campaign = app.campaign;
+    let state = readiness(&app.paths, campaign);
+    if state == Readiness::NeedsFallout1Data {
         maybe_autodetect_fallout1(app);
     }
-    let cards = CAMPAIGNS
-        .iter()
-        .map(|campaign| {
-            let installed = campaign.is_installed(&app.paths);
-            let status = if campaign.id == app.campaign.id && installed {
-                "active"
-            } else if installed {
-                "installed"
-            } else {
-                "missing"
-            };
-            CampaignCard {
-                id: campaign.id.into(),
-                badge: campaign.badge.into(),
-                name: campaign.name.into(),
-                description: description(campaign.id).into(),
-                cover: app.cover(campaign.id),
-                accent: color_from_hex(campaign.accent),
-                status: status.into(),
-                busy: app.campaigns_busy.contains_key(campaign.id),
-                stage: app.job_stages.get(campaign.id).cloned().unwrap_or_else(|| "Working\u{2026}".to_string()).into(),
-                update: app.campaigns_pending_update.get(campaign.id).cloned().unwrap_or_default().into(),
-                show_f1: campaign.id == "ettu" && installed,
-                f1_done: campaign.id == "ettu" && ettu_install::has_fallout1_data(&app.paths),
-                can_add_to_steam: installed && matches!(campaign.id, "sonora" | "nevada"),
-            }
-        })
-        .collect();
-    sync(&app.models.cards, cards);
+    let tiles = CAMPAIGNS.iter().map(|c| tile(app, c)).collect();
+    sync(&app.models.tiles, tiles);
+    let steps = setup_steps(app, state);
+    sync(&app.models.steps, steps);
+
+    api.set_name(campaign.name.into());
+    api.set_installed(campaign.is_installed(&app.paths));
+    api.set_ready(state == Readiness::Ready);
+    api.set_busy(app.campaigns_busy.contains_key(campaign.id));
+    api.set_stage(stage(app, campaign.id).into());
+    api.set_setup_title(setup_title(campaign, state).into());
+    api.set_update(app.campaigns_pending_update.get(campaign.id).cloned().unwrap_or_default().into());
+    api.set_can_add_to_steam(matches!(campaign.id, "sonora" | "nevada"));
+    let steam_option = if campaign.id == "ettu" { steam_launch_option(Some("ettu")).0 } else { String::new() };
+    api.set_steam_option(steam_option.into());
     api.set_f1_error(app.fallout1_path_error.clone().unwrap_or_default().into());
-    api.set_f1_busy(app.campaigns_busy.contains_key("ettu-f1"));
-    api.set_f1_stage(app.job_stages.get("ettu-f1").cloned().unwrap_or_default().into());
-    api.set_ettu_steam_option(steam_launch_option(Some("ettu")).0.into());
+}
+
+/// What a running job says it's doing right now.
+fn stage(app: &App, key: &str) -> String {
+    app.job_stages
+        .get(key)
+        .or_else(|| app.campaigns_busy.get(key))
+        .cloned()
+        .unwrap_or_else(|| "Working\u{2026}".to_string())
+}
+
+fn tile(app: &App, campaign: &'static Campaign) -> CampaignTile {
+    let state = readiness(&app.paths, campaign);
+    let update = app.campaigns_pending_update.contains_key(campaign.id);
+    let last_save = app.last_saves.get(campaign.id);
+    let (status, warn) = if app.campaigns_busy.contains_key(campaign.id) {
+        (stage(app, campaign.id), false)
+    } else {
+        match state {
+            Readiness::NoGameFiles => ("Game files not found".to_string(), true),
+            Readiness::NotInstalled => ("Not installed".to_string(), false),
+            Readiness::NeedsFallout1Data => ("Needs Fallout 1's data".to_string(), true),
+            Readiness::Ready if update => ("Update available".to_string(), true),
+            Readiness::Ready => {
+                let status = match last_save {
+                    Some(saved) => format!("Last save {}", time_ago(saved.elapsed().unwrap_or_default())),
+                    None => "Ready to play".to_string(),
+                };
+                (status, false)
+            }
+        }
+    };
+    CampaignTile {
+        id: campaign.id.into(),
+        name: campaign.name.into(),
+        status: status.into(),
+        warn,
+        installed: campaign.is_installed(&app.paths),
+        current: campaign.id == app.campaign.id,
+        cover: app.cover(campaign.id),
+    }
+}
+
+fn setup_title(campaign: &Campaign, state: Readiness) -> String {
+    match state {
+        Readiness::NoGameFiles => "This isn't a Fallout 2 folder".to_string(),
+        Readiness::NotInstalled => format!("Set up {}", campaign.name),
+        Readiness::NeedsFallout1Data => format!("One step left before you can play {}", campaign.name),
+        Readiness::Ready => String::new(),
+    }
+}
+
+/// What it takes to play the active campaign, done steps included, in order.
+fn setup_steps(app: &App, state: Readiness) -> Vec<SetupStep> {
+    let campaign = app.campaign;
+    let mut steps = Vec::new();
+    if campaign.id == "ce" {
+        steps.push(SetupStep {
+            title: "Your Fallout 2 game files".into(),
+            detail: if state == Readiness::NoGameFiles {
+                "Close the launcher, move it into the folder that has master.dat and critter.dat, and start it there."
+                    .into()
+            } else {
+                "".into()
+            },
+            done: state != Readiness::NoGameFiles,
+            active: state == Readiness::NoGameFiles,
+            ..Default::default()
+        });
+    }
+    let installed = !matches!(state, Readiness::NoGameFiles | Readiness::NotInstalled);
+    steps.push(SetupStep {
+        kind: "install".into(),
+        title: if campaign.id == "ce" { "Community Edition engine".into() } else { campaign.name.into() },
+        detail: if installed { "Installed.".into() } else { description(campaign.id).into() },
+        done: installed,
+        active: state == Readiness::NotInstalled,
+        busy: app.campaigns_busy.contains_key(campaign.id),
+        stage: stage(app, campaign.id).into(),
+    });
+    if campaign.id == "ettu" {
+        steps.push(SetupStep {
+            kind: "fallout1".into(),
+            title: "Your Fallout 1 data".into(),
+            detail: "Pick MASTER.DAT from a copy of Fallout 1 you own. Its data is extracted once.".into(),
+            done: state == Readiness::Ready,
+            active: state == Readiness::NeedsFallout1Data,
+            busy: app.campaigns_busy.contains_key("ettu-f1"),
+            stage: stage(app, "ettu-f1").into(),
+        });
+    }
+    // Only once there's a config file to change it in.
+    if app.paths.ci_path("fallout2.cfg", None).is_file() {
+        let size = app.store.value("cfg:screen:resolution_x|resolution_y").replace('x', " \u{d7} ");
+        steps.push(SetupStep {
+            kind: "screen".into(),
+            title: "Check your screen size (optional)".into(),
+            detail: format!("Now {size}.").into(),
+            active: true,
+            ..Default::default()
+        });
+    }
+    steps
 }
 
 pub fn wire(app: &Rc<RefCell<App>>, window: &AppWindow) {
     let api = window.global::<CampaignsApi>();
     let a = app.clone();
-    api.on_install(move |id| with_campaign(&a, &id, start_install));
+    api.on_select(move |id| {
+        with_app(&a, move |app| {
+            if let Some(campaign) = by_id(&id) {
+                app.request_switch_campaign(campaign);
+            }
+        });
+    });
     let a = app.clone();
-    api.on_switch(move |id| with_campaign(&a, &id, App::request_switch_campaign));
+    api.on_install(move || with_active(&a, start_install));
     let a = app.clone();
-    api.on_check_update(move |id| with_campaign(&a, &id, start_check_or_update));
+    api.on_check_update(move || with_active(&a, start_check_or_update));
     let a = app.clone();
-    api.on_verify(move |id| with_campaign(&a, &id, start_verify));
+    api.on_verify(move || with_active(&a, start_verify));
     let a = app.clone();
-    api.on_uninstall(move |id| with_campaign(&a, &id, request_uninstall));
+    api.on_uninstall(move || with_active(&a, request_uninstall));
     let a = app.clone();
-    api.on_add_to_steam(move |id| with_campaign(&a, &id, request_add_to_steam));
+    api.on_add_to_steam(move || with_active(&a, request_add_to_steam));
+    let a = app.clone();
+    api.on_choose_screen(move || with_app(&a, |app| app.navigate("essentials")));
     let a = app.clone();
     api.on_f1_browse(move || with_app(&a, browse_for_fallout1_master_dat));
     let a = app.clone();
     api.on_f1_extract(move || with_app(&a, start_fallout1_extract));
     let a = app.clone();
+    api.on_f1_already_done(move || with_app(&a, mark_fallout1_done));
+    let a = app.clone();
     api.on_copy(move |text| with_app(&a, move |app| app.copy_text(&text)));
 }
 
-/// Run `action` on the campaign called `id`, if there is one.
-fn with_campaign(app: &Rc<RefCell<App>>, id: &str, action: fn(&mut App, &'static Campaign)) {
-    let Some(campaign) = by_id(id) else { return };
-    with_app(app, move |app| action(app, campaign));
+/// Run `action` on the active campaign, the one the Play page is showing.
+fn with_active(app: &Rc<RefCell<App>>, action: fn(&mut App, &'static Campaign)) {
+    with_app(app, move |app| action(app, app.campaign));
+}
+
+/// The player extracted Fallout 1's data without the launcher's help.
+fn mark_fallout1_done(app: &mut App) {
+    match ettu_install::mark_fallout1_data_extracted(&app.paths) {
+        Ok(()) => app.fallout1_path_error = None,
+        Err(e) => app.show_error("Couldn't save that", &crate::gui::errors::friendly(&e)),
+    }
 }
 
 fn f1_path(app: &App) -> String {
@@ -358,6 +463,10 @@ pub(crate) fn on_verify_done(app: &mut App, id: &'static str, report: &VerifyRep
 }
 
 fn request_uninstall(app: &mut App, campaign: &'static Campaign) {
+    if campaign.id == "ettu" && app.campaigns_busy.contains_key("ettu-f1") {
+        app.show_info("Still extracting", "Wait until Fallout 1's data is extracted, then uninstall.");
+        return;
+    }
     let message = if campaign.subdir.is_empty() {
         "Remove the Community Edition engine (fallout2-ce and ce.dat) from your Fallout 2 folder? \
          Your Fallout 2 game files, saves, Restoration Project and mods stay where they are. You'll \

@@ -11,6 +11,7 @@ label = "Master"
 type = "volume"
 default = "22281"
 shared = true
+essential = true
 
 [[group.setting]]
 section = "sound"
@@ -19,6 +20,7 @@ label = "Music"
 type = "volume"
 default = "22281"
 shared = true
+essential = true
 
 [[group.setting]]
 section = "sound"
@@ -27,6 +29,7 @@ label = "Sound effects"
 type = "volume"
 default = "22281"
 shared = true
+essential = true
 
 [[group.setting]]
 section = "sound"
@@ -35,6 +38,7 @@ label = "Speech"
 type = "volume"
 default = "22281"
 shared = true
+essential = true
 
 [[group]]
 name = "Sound"

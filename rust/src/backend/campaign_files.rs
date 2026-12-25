@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::campaigns::Campaign;
 use super::dat::check_dat;
@@ -225,6 +226,15 @@ pub fn save_slot_count(paths: &Paths, campaign: &Campaign) -> usize {
         .flatten()
         .filter(|e| e.path().is_dir() && e.file_name().to_string_lossy().to_lowercase().starts_with("slot"))
         .count()
+}
+
+/// When the campaign was last saved in, judged by its newest `SAVE.DAT`.
+pub fn newest_save(paths: &Paths, campaign: &Campaign) -> Option<SystemTime> {
+    let slots = std::fs::read_dir(saves_dir(paths, campaign)?).ok()?;
+    slots
+        .flatten()
+        .filter_map(|slot| paths.ci_path("SAVE.DAT", Some(&slot.path())).metadata().ok()?.modified().ok())
+        .max()
 }
 
 /// What `uninstall` left behind on purpose.

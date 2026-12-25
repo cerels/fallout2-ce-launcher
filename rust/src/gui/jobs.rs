@@ -30,7 +30,6 @@ pub(crate) fn fresh_paths(campaign: Campaign) -> SharedPaths {
 /// there's no simpler way") - there are only a handful of job kinds, so a match arm per kind
 /// in the UI code is simpler to follow than a generic callback.
 pub enum JobOutcome {
-    CeInstall(Result<(), String>),
     CampaignInstall(&'static str, Result<(), String>),
     CampaignUpdateCheck(&'static str, Option<String>),
     CampaignVerify(&'static str, VerifyReport),
@@ -48,8 +47,7 @@ impl JobOutcome {
     /// friendlier copy (`gui::errors::friendly`), so a bug report keeps the real cause.
     fn error(&self) -> Option<&str> {
         match self {
-            JobOutcome::CeInstall(Err(e))
-            | JobOutcome::CampaignInstall(_, Err(e))
+            JobOutcome::CampaignInstall(_, Err(e))
             | JobOutcome::CampaignUninstall(_, Err(e))
             | JobOutcome::Fallout1Extract(Err(e))
             | JobOutcome::RpuInstall(Err(e))

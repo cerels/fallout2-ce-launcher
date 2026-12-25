@@ -6,4 +6,5 @@ pub mod launcher_info;
 pub mod mods;
 pub mod play;
 pub mod rpu;
+pub mod search;
 pub mod settings;

@@ -1,0 +1,75 @@
+// Search results: matching pages, campaigns and mods as links, then every matching setting,
+// ready to change right here.
+
+import { Theme } from "theme.slint";
+import { Small, Mono, Button, Panel, PageHeader } from "widgets.slint";
+import { SettingItem, SettingsList } from "settings.slint";
+
+export struct SearchHit {
+    // "PAGE", "CAMPAIGN" or "MOD"
+    kind: string,
+    label: string,
+    detail: string,
+    // Where it leads: a page key, or "campaign:<id>".
+    target: string,
+}
+
+// Filled and handled by `gui::pages::search`.
+export global SearchApi {
+    in property <[SearchHit]> hits;
+    in property <string> summary;
+    callback open(string);
+}
+
+export component SearchPage inherits VerticalLayout {
+    in property <[SettingItem]> settings;
+    spacing: 18px;
+    PageHeader {
+        title: "Search";
+        intro: SearchApi.summary;
+    }
+    if SearchApi.hits.length > 0: Panel {
+        title: "GO TO";
+        VerticalLayout {
+            spacing: 10px;
+            for hit in SearchApi.hits: HorizontalLayout {
+                spacing: 12px;
+                Mono {
+                    width: 80px;
+                    text: hit.kind;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: hit.label;
+                        font-family: Theme.sans;
+                        font-size: Theme.body;
+                        font-weight: 700;
+                        color: Theme.strong;
+                        overflow: elide;
+                    }
+                    if hit.detail != "": Small {
+                        text: hit.detail;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    Button {
+                        text: "Open";
+                        compact: true;
+                        accessible-description: hit.label;
+                        clicked => { SearchApi.open(hit.target); }
+                    }
+                }
+            }
+        }
+    }
+    SettingsList {
+        items: root.settings;
+    }
+}

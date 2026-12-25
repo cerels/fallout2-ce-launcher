@@ -1,4 +1,4 @@
-//! The launcher's state and the window shell: sidebar (campaign switcher, search, page list),
+//! The launcher's state and the window shell: sidebar (active campaign, search, page list),
 //! launch bar and dialogs. `App` holds everything; after every event `refresh` pushes the
 //! current state into the window, so the `.slint` files never hold state of their own. Each
 //! page's data and handlers live in `gui::pages::*`.
@@ -6,35 +6,35 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::gamepad::PadInput;
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, Weak};
 
+use crate::backend::campaign_files::newest_save;
 use crate::backend::campaigns::{CAMPAIGNS, Campaign, activate, active_campaign, by_id, save_last_campaign_id};
-use crate::backend::ce_install::{install_ce, needs_ce_install};
 use crate::backend::launch::launcher_prefs;
 use crate::backend::log;
 use crate::backend::mod_catalog::{CatalogEntry, load_mod_catalog};
 use crate::backend::paths::SharedPaths;
+use crate::backend::readiness::{Readiness, readiness};
 use crate::backend::rpu_install::delete_rpu;
 use crate::backend::schema::{Catalog, Page, load_catalog};
 
-use super::jobs::{JobOutcome, Jobs, fresh_paths};
+use super::jobs::{JobOutcome, Jobs};
 use super::models::{List, handle, list, sync};
 use super::pages;
 use super::pages::mods::ModsPage;
 use super::pages::play::PlayPage;
 use super::store::Store;
 use super::{
-    AppWindow, BundledItem, CampaignCard, FolderLink, InfoLine, ModItem, NavItem, SaveCard, SettingItem, SwitchItem,
-    Theme,
+    AppWindow, BundledItem, CampaignTile, FolderLink, InfoLine, ModItem, NavItem, SaveCard, SearchHit, SettingItem,
+    SetupStep, Theme,
 };
 
 /// What happens when an "are you sure?" dialog is confirmed. One flat enum rather than a
 /// callback per dialog (`docs/adr/0005-boring-rust.md`).
 pub(crate) enum ConfirmAction {
-    InstallCeThenPlay,
     AddCampaignToSteam(&'static Campaign),
     UninstallRpu,
     UninstallCampaign(&'static Campaign),
@@ -48,7 +48,9 @@ pub(crate) enum ConfirmAction {
     SwitchCampaign(&'static Campaign),
     DeleteSave(u32),
     /// Start the game although jobs are still running (they stop with the launcher).
-    LaunchAnyway,
+    LaunchAnyway {
+        to_main_menu: bool,
+    },
     /// Close the window although jobs are still running.
     CloseAnyway,
 }
@@ -71,45 +73,36 @@ pub(crate) struct Dialog {
 
 /// One sidebar entry. Settings pages are looked up by name rather than by index, so a reload
 /// that changes the page set can't leave a stale index pointing at the wrong page.
-enum NavEntry {
+pub(crate) enum NavEntry {
     Play,
-    Campaigns,
-    Settings(String),
-    Rpu,
     Mods,
+    Rpu,
+    /// The few settings most players touch, collected from the pages below.
+    Essentials,
+    Settings(String),
     Launcher,
 }
 
 impl NavEntry {
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         match self {
             NavEntry::Play => "play".to_string(),
-            NavEntry::Campaigns => "campaigns".to_string(),
-            NavEntry::Settings(name) => format!("settings:{name}"),
-            NavEntry::Rpu => "rpu".to_string(),
             NavEntry::Mods => "mods".to_string(),
+            NavEntry::Rpu => "rpu".to_string(),
+            NavEntry::Essentials => "essentials".to_string(),
+            NavEntry::Settings(name) => format!("settings:{name}"),
             NavEntry::Launcher => "launcher".to_string(),
         }
     }
 
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match self {
-            NavEntry::Play => "PLAY".to_string(),
-            NavEntry::Campaigns => "CAMPAIGNS".to_string(),
-            NavEntry::Settings(name) => name.to_uppercase(),
-            NavEntry::Rpu => "RESTORATION PROJECT".to_string(),
-            NavEntry::Mods => "MODS".to_string(),
-            NavEntry::Launcher => "LAUNCHER".to_string(),
-        }
-    }
-
-    /// The schema pages whose settings this entry shows - searching counts matches in these.
-    fn settings_pages(&self) -> Vec<&str> {
-        match self {
-            NavEntry::Settings(name) => vec![name.as_str()],
-            NavEntry::Rpu => vec!["Restoration Project", "Unofficial Patch"],
-            NavEntry::Launcher => vec!["Launcher"],
-            NavEntry::Play | NavEntry::Campaigns | NavEntry::Mods => Vec::new(),
+            NavEntry::Play => "Play".to_string(),
+            NavEntry::Mods => "Mods".to_string(),
+            NavEntry::Rpu => "Restoration Project".to_string(),
+            NavEntry::Essentials => "Essentials".to_string(),
+            NavEntry::Settings(name) => name.clone(),
+            NavEntry::Launcher => "Launcher".to_string(),
         }
     }
 }
@@ -120,16 +113,16 @@ const NESTED_PAGES: [&str; 3] = ["Launcher", "Restoration Project", "Unofficial 
 
 /// `campaign` gates the RPU entry: RPU is a CE-only content overlay (see `GLOSSARY.md`).
 fn build_nav(catalog: &Catalog, campaign: &Campaign) -> Vec<NavEntry> {
-    let mut nav = vec![NavEntry::Play, NavEntry::Campaigns];
+    let mut nav = vec![NavEntry::Play, NavEntry::Mods];
+    if campaign.id == "ce" {
+        nav.push(NavEntry::Rpu);
+    }
+    nav.push(NavEntry::Essentials);
     for page in &catalog.pages {
         if !NESTED_PAGES.contains(&page.name.as_str()) {
             nav.push(NavEntry::Settings(page.name.clone()));
         }
     }
-    if campaign.id == "ce" {
-        nav.push(NavEntry::Rpu);
-    }
-    nav.push(NavEntry::Mods);
     nav.push(NavEntry::Launcher);
     nav
 }
@@ -147,10 +140,11 @@ pub type LaunchSlot = Rc<RefCell<Option<LaunchRequest>>>;
 /// The long-lived list models the window shows (see `gui::models`).
 pub(crate) struct Models {
     pub nav: List<NavItem>,
-    pub campaigns: List<SwitchItem>,
+    pub tiles: List<CampaignTile>,
+    pub steps: List<SetupStep>,
+    pub hits: List<SearchHit>,
     pub settings: List<SettingItem>,
     pub saves: List<SaveCard>,
-    pub cards: List<CampaignCard>,
     pub mods_installed: List<ModItem>,
     pub mods_available: List<ModItem>,
     pub bundled: List<BundledItem>,
@@ -162,10 +156,11 @@ impl Models {
     fn new() -> Self {
         Models {
             nav: list(),
-            campaigns: list(),
+            tiles: list(),
+            steps: list(),
+            hits: list(),
             settings: list(),
             saves: list(),
-            cards: list(),
             mods_installed: list(),
             mods_available: list(),
             bundled: list(),
@@ -184,9 +179,12 @@ pub(crate) struct App {
     pub(crate) campaign: &'static Campaign,
     pub(crate) store: Store,
     pub(crate) mod_catalog: Vec<CatalogEntry>,
-    nav: Vec<NavEntry>,
+    pub(crate) nav: Vec<NavEntry>,
     current: usize,
+    /// While this holds two letters or more, the search results replace the page.
     pub(crate) search: String,
+    /// Settings pages list only what differs from the defaults.
+    pub(crate) only_changed: bool,
     pub(crate) capturing_key: Option<String>,
     /// Inline validation errors for settings fields, by setting id (ADR 0009).
     pub(crate) setting_errors: HashMap<String, String>,
@@ -198,6 +196,8 @@ pub(crate) struct App {
     pub(crate) mods: ModsPage,
     pub(crate) campaigns_busy: HashMap<&'static str, String>,
     pub(crate) campaigns_pending_update: HashMap<&'static str, String>,
+    /// When each campaign was last saved in, for its tile. Read once per reload.
+    pub(crate) last_saves: HashMap<&'static str, SystemTime>,
     pub(crate) fallout1_path_error: Option<String>,
     pub(crate) fallout1_autodetect_tried: bool,
     pub(crate) rpu_pending_update: Option<String>,
@@ -205,7 +205,6 @@ pub(crate) struct App {
     /// A newer launcher release, if the startup check found one. Shown in the sidebar, never
     /// as an interrupting dialog (`docs/adr/0012-launcher-self-update-notify-only.md`).
     launcher_update: Option<String>,
-    ce_installing: bool,
     pub(crate) needs_reload: bool,
     dialog: Option<Dialog>,
     /// Whether the current error dialog has been written to the diagnostics log yet.
@@ -230,6 +229,7 @@ pub fn run(paths: SharedPaths, launch_result: LaunchSlot) -> Result<(), slint::P
     pages::settings::wire(&app, &window);
     pages::play::wire(&app, &window);
     pages::campaigns::wire(&app, &window);
+    pages::search::wire(&app, &window);
     pages::mods::wire(&app, &window);
     pages::rpu::wire(&app, &window);
     pages::launcher_info::wire(&app, &window);
@@ -298,7 +298,7 @@ fn pad_input(app: &Rc<RefCell<App>>, weak: &Weak<AppWindow>, input: PadInput) {
         PadInput::Accept => Key::Return,
         PadInput::Back => Key::Escape,
         PadInput::Launch => {
-            with_app(app, App::on_play_or_install_clicked);
+            with_app(app, App::on_play_clicked);
             return;
         }
         PadInput::PreviousPage => {
@@ -326,17 +326,11 @@ fn wire(app: &Rc<RefCell<App>>, window: &AppWindow) {
     let a = app.clone();
     window.on_navigate(move |key| with_app(&a, move |app| app.navigate(&key)));
     let a = app.clone();
-    window.on_search_edited(move |text| with_app(&a, move |app| app.search_edited(&text)));
+    window.on_search_edited(move |text| with_app(&a, move |app| app.search = text.to_string()));
     let a = app.clone();
-    window.on_switch_campaign(move |id| {
-        with_app(&a, move |app| {
-            if let Some(campaign) = by_id(&id) {
-                app.request_switch_campaign(campaign);
-            }
-        });
-    });
+    window.on_toggle_only_changed(move || with_app(&a, |app| app.only_changed = !app.only_changed));
     let a = app.clone();
-    window.on_launch(move || with_app(&a, App::on_play_or_install_clicked));
+    window.on_launch(move || with_app(&a, App::on_play_clicked));
     let a = app.clone();
     window.on_dialog_confirm(move || with_app(&a, |app| app.close_dialog(true)));
     let a = app.clone();
@@ -353,7 +347,15 @@ fn wire(app: &Rc<RefCell<App>>, window: &AppWindow) {
     });
 }
 
+fn last_saves(paths: &SharedPaths) -> HashMap<&'static str, SystemTime> {
+    CAMPAIGNS.iter().filter_map(|c| Some((c.id, newest_save(paths, c)?))).collect()
+}
+
 impl App {
+    pub(crate) fn refresh_last_saves(&mut self) {
+        self.last_saves = last_saves(&self.paths);
+    }
+
     fn new(paths: SharedPaths, launch_result: LaunchSlot, window: Weak<AppWindow>) -> Self {
         let campaign = active_campaign(&paths);
         let catalog = load_catalog(&paths);
@@ -366,6 +368,7 @@ impl App {
         let play = PlayPage::new(&paths);
         let mods = ModsPage::new(&paths, &mod_catalog, &store.catalog.mod_info, campaign.id);
 
+        let last_saves = last_saves(&paths);
         let mut jobs = Jobs::new();
         jobs.spawn("self-update", |_report| {
             JobOutcome::LauncherUpdateCheck(crate::backend::self_update::check_for_update())
@@ -381,6 +384,7 @@ impl App {
             nav,
             current: 0,
             search: String::new(),
+            only_changed: false,
             capturing_key: None,
             setting_errors: HashMap::new(),
             jobs,
@@ -389,12 +393,12 @@ impl App {
             mods,
             campaigns_busy: HashMap::new(),
             campaigns_pending_update: HashMap::new(),
+            last_saves,
             fallout1_path_error: None,
             fallout1_autodetect_tried: false,
             rpu_pending_update: None,
             rpu_busy: false,
             launcher_update: None,
-            ce_installing: false,
             needs_reload: false,
             dialog: None,
             dialog_logged: false,
@@ -411,10 +415,11 @@ impl App {
     fn attach_models(&self, window: &AppWindow) {
         let m = &self.models;
         window.set_nav(handle(&m.nav));
-        window.set_campaigns(handle(&m.campaigns));
         window.set_page_settings(handle(&m.settings));
         window.global::<super::PlayApi>().set_saves(handle(&m.saves));
-        window.global::<super::CampaignsApi>().set_cards(handle(&m.cards));
+        window.global::<super::CampaignsApi>().set_tiles(handle(&m.tiles));
+        window.global::<super::CampaignsApi>().set_steps(handle(&m.steps));
+        window.global::<super::SearchApi>().set_hits(handle(&m.hits));
         window.global::<super::ModsApi>().set_installed(handle(&m.mods_installed));
         window.global::<super::ModsApi>().set_available(handle(&m.mods_available));
         window.global::<super::RpuApi>().set_bundled(handle(&m.bundled));
@@ -481,6 +486,7 @@ impl App {
         self.mod_catalog = load_mod_catalog();
         self.store = Store::new(&self.paths, catalog);
         self.play = PlayPage::new(&self.paths);
+        self.last_saves = last_saves(&self.paths);
         let downloading = std::mem::take(&mut self.mods.busy);
         self.mods = ModsPage::new(&self.paths, &self.mod_catalog, &self.store.catalog.mod_info, self.campaign.id);
         self.mods.busy = downloading;
@@ -573,7 +579,9 @@ impl App {
         }
     }
 
-    fn navigate(&mut self, key: &str) {
+    /// Open a page by its key, leaving the search results if they're up.
+    pub(crate) fn navigate(&mut self, key: &str) {
+        self.search.clear();
         if let Some(i) = self.nav.iter().position(|n| n.key() == key) {
             self.current = i;
             self.capturing_key = None;
@@ -586,39 +594,16 @@ impl App {
         if count == 0 || self.dialog.is_some() {
             return;
         }
+        self.search.clear();
         self.current = if forward { (self.current + 1) % count } else { (self.current + count - 1) % count };
         self.capturing_key = None;
     }
 
-    pub(crate) fn go_to_campaigns(&mut self) {
-        self.navigate("campaigns");
-    }
-
-    fn search_hits(&self, entry: &NavEntry, search: &str) -> usize {
-        entry
-            .settings_pages()
-            .iter()
-            .filter_map(|name| self.store.catalog.pages.iter().find(|p| p.name == *name))
-            .map(|p| pages::settings::count_matches(&p.groups, search))
-            .sum()
-    }
-
-    /// Typing a search jumps to the first page with a match whenever the page on screen has
-    /// none, so a search always shows results instead of silently filtering a page with
-    /// nothing to filter.
-    fn search_edited(&mut self, text: &str) {
-        self.search = text.to_string();
+    /// The search text, lowercased, once it's long enough to search for: one letter matches
+    /// nearly everything.
+    fn active_search(&self) -> Option<String> {
         let search = self.search.trim().to_lowercase();
-        // One letter matches nearly everything: wait for a second before jumping pages.
-        if search.chars().count() < 2 {
-            return;
-        }
-        if self.search_hits(&self.nav[self.current], &search) > 0 {
-            return;
-        }
-        if let Some(i) = self.nav.iter().position(|entry| self.search_hits(entry, &search) > 0) {
-            self.current = i;
-        }
+        (search.chars().count() >= 2).then_some(search)
     }
 
     /// Asks first when there's something unsaved, since switching reloads every page.
@@ -648,11 +633,24 @@ impl App {
         log::info(format_args!("switched campaign to {} ({})", campaign.name, campaign.id));
         log::set_fact("campaign", campaign.id);
         log::set_fact("game folder", self.paths.game_dir().display().to_string());
-        if let Ok(mut prefs) = launcher_prefs(&self.paths) {
-            let _ = save_last_campaign_id(&mut prefs, campaign.id);
-        }
         self.campaign = campaign;
+        self.remember_campaign();
         self.rebuild_everything();
+    }
+
+    /// Open this campaign again next time. One that isn't installed yet is only being looked
+    /// at, so it's remembered once its install finishes.
+    fn remember_campaign(&self) {
+        if !self.campaign.is_installed(&self.paths) {
+            return;
+        }
+        if let Ok(mut prefs) = launcher_prefs(&self.paths) {
+            let _ = save_last_campaign_id(&mut prefs, self.campaign.id);
+        }
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        readiness(&self.paths, self.campaign) == Readiness::Ready
     }
 
     /// What closing the launcher right now would cut short, for the player to read: one
@@ -708,17 +706,24 @@ impl App {
         !self.ask_about_unfinished_work("Closing the launcher stops it.", "Close anyway", ConfirmAction::CloseAnyway)
     }
 
-    pub(crate) fn on_play_or_install_clicked(&mut self) {
-        // F5 and a controller's Start get here from anywhere, even with a dialog open.
+    /// The launch button, F5 or a controller's Start: start the game, or show what's left to
+    /// set up if it can't start yet.
+    pub(crate) fn on_play_clicked(&mut self) {
+        self.request_launch(false);
+    }
+
+    /// "Main menu": start without loading the picked save.
+    pub(crate) fn on_play_menu_clicked(&mut self) {
+        self.request_launch(true);
+    }
+
+    fn request_launch(&mut self, to_main_menu: bool) {
+        // F5 and Start get here from anywhere, even with a dialog open.
         if self.dialog.is_some() {
             return;
         }
-        let install_needed = self.install_needed();
-        if install_needed && self.campaign.id != "ce" {
-            self.go_to_campaigns();
-            return;
-        }
-        if self.ce_installing {
+        if !self.is_ready() {
+            self.navigate("play");
             return;
         }
         if self.dirty_count() > 0
@@ -727,66 +732,27 @@ impl App {
             self.show_error("Couldn't save settings", &super::errors::friendly(&e));
             return;
         }
-        if self.campaign.id == "ce" && needs_ce_install(&self.paths) {
-            self.confirm(
-                "Install Fallout 2 CE",
-                "This looks like a vanilla Fallout 2 install. The launcher runs the game on the \
-                 Community Edition engine, so it needs to download and install it first.",
-                "Install CE",
-                false,
-                ConfirmAction::InstallCeThenPlay,
-            );
-            return;
-        }
-        if !self.paths.game_bin().is_file() {
-            if self.campaign.is_installed(&self.paths) {
-                self.show_error("Game not found", &format!("{} is missing.", self.paths.game_bin().display()));
-            } else {
-                self.show_info(
-                    "Not installed",
-                    &format!("{} isn't installed yet. Install it from the Campaigns page.", self.campaign.name),
-                );
-                self.go_to_campaigns();
-            }
-            return;
-        }
         if self.ask_about_unfinished_work(
             "Starting the game closes the launcher and stops it.",
             "Stop and play",
-            ConfirmAction::LaunchAnyway,
+            ConfirmAction::LaunchAnyway { to_main_menu },
         ) {
             return;
         }
-        self.launch();
+        self.launch(to_main_menu);
     }
 
-    /// Hand the chosen save or main menu to `main` and close the window.
-    fn launch(&mut self) {
-        log::info(format_args!("play pressed: mode {}, slot {:?}", self.play.mode, self.play.slot));
-        *self.launch_result.borrow_mut() = Some(LaunchRequest { mode: self.play.mode.clone(), slot: self.play.slot });
+    /// Hand the picked save, or the main menu, to `main` and close the window.
+    fn launch(&mut self, to_main_menu: bool) {
+        let mode = if to_main_menu { "menu".to_string() } else { self.play.mode.clone() };
+        log::info(format_args!("play pressed: mode {mode}, slot {:?}", self.play.slot));
+        *self.launch_result.borrow_mut() = Some(LaunchRequest { mode, slot: self.play.slot });
         self.want_close = true;
-    }
-
-    fn install_needed(&self) -> bool {
-        if self.campaign.id == "ce" { needs_ce_install(&self.paths) } else { !self.campaign.is_installed(&self.paths) }
     }
 
     fn apply_confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::SwitchCampaign(campaign) => self.switch_campaign(campaign),
-            ConfirmAction::InstallCeThenPlay => {
-                self.ce_installing = true;
-                self.job_stages.insert("ce".to_string(), "Downloading\u{2026}".to_string());
-                let ce = *by_id("ce").expect("\"ce\" is a registered campaign");
-                self.jobs.spawn("ce", move |report| {
-                    let paths = fresh_paths(ce);
-                    let result = install_ce(&paths, report).inspect(|()| {
-                        crate::backend::shared_settings::seed_new_campaign(&paths, &ce);
-                        pages::campaigns::record_install_manifest(&paths, &ce);
-                    });
-                    JobOutcome::CeInstall(result)
-                });
-            }
             ConfirmAction::AddCampaignToSteam(campaign) => pages::campaigns::add_to_steam_now(self, campaign),
             ConfirmAction::UninstallCampaign(campaign) => pages::campaigns::uninstall_now(self, campaign),
             ConfirmAction::RepairCampaign(campaign) => pages::campaigns::start_install(self, campaign),
@@ -797,7 +763,7 @@ impl App {
             ConfirmAction::DeleteMod { dat, extra, catalog_id, extract_to } => {
                 pages::mods::delete_mod_now(self, &dat, &extra, catalog_id, extract_to);
             }
-            ConfirmAction::LaunchAnyway => self.launch(),
+            ConfirmAction::LaunchAnyway { to_main_menu } => self.launch(to_main_menu),
             ConfirmAction::CloseAnyway => self.want_close = true,
             ConfirmAction::DeleteSave(slot) => pages::play::delete_save_now(self, slot),
         }
@@ -805,21 +771,16 @@ impl App {
 
     fn handle_job_outcome(&mut self, outcome: JobOutcome) {
         match outcome {
-            JobOutcome::CeInstall(result) => {
-                self.ce_installing = false;
-                self.job_stages.remove("ce");
-                match result {
-                    Ok(()) => self.show_info("Fallout 2 CE installed", "Press Play when you're ready."),
-                    Err(e) => self.show_error("Install failed", &super::errors::friendly(&e)),
-                }
-            }
             JobOutcome::CampaignInstall(id, result) => {
                 self.campaigns_busy.remove(id);
                 self.job_stages.remove(id);
                 let Some(campaign) = by_id(id) else { return };
                 match result {
                     // Its settings pages and saves only exist now.
-                    Ok(()) if campaign.id == self.campaign.id => self.needs_reload = true,
+                    Ok(()) if campaign.id == self.campaign.id => {
+                        self.remember_campaign();
+                        self.needs_reload = true;
+                    }
                     Ok(()) => self.confirm(
                         &format!("{} is installed", campaign.name),
                         "Switch to it now?",
@@ -835,7 +796,7 @@ impl App {
                 self.campaigns_busy.remove("ettu-f1");
                 self.job_stages.remove("ettu-f1");
                 match result {
-                    Ok(()) => self.show_info("Fallout 1 data extracted", "Et Tu is ready to play."),
+                    Ok(()) => self.show_info("Fallout 1's data is extracted", "Et Tu is ready to play."),
                     Err(e) => self.show_error("Extraction failed", &super::errors::friendly(&e)),
                 }
             }
@@ -886,46 +847,64 @@ impl App {
         self.refresh_launch_bar(&window);
         self.refresh_dialog(&window);
 
+        if let Some(search) = self.active_search() {
+            window.set_current("search".into());
+            pages::search::refresh(self, &window, &search);
+            return;
+        }
         let key = self.nav.get(self.current).map_or_default(NavEntry::key);
         window.set_current(key.clone().into());
-        let search = self.search.trim().to_lowercase();
         match key.as_str() {
-            "play" => pages::play::refresh(self, &window),
-            "campaigns" => pages::campaigns::refresh(self, &window),
+            "play" => {
+                pages::campaigns::refresh(self, &window);
+                pages::play::refresh(self, &window);
+            }
             "mods" => pages::mods::refresh(self, &window),
             "rpu" => {
                 pages::rpu::refresh(self, &window);
-                let rows = pages::settings::items(self, &["Restoration Project", "Unofficial Patch"], &search);
+                let rows = pages::settings::page_rows(self, &["Restoration Project", "Unofficial Patch"]);
                 sync(&self.models.settings, rows);
             }
             "launcher" => {
                 pages::launcher_info::refresh(self, &window);
-                let rows = pages::settings::items(self, &["Launcher"], &search);
+                let rows = pages::settings::page_rows(self, &["Launcher"]);
                 sync(&self.models.settings, rows);
             }
-            _ => {
-                let Some(NavEntry::Settings(name)) = self.nav.get(self.current) else { return };
-                let name = name.clone();
-                let rows = pages::settings::items(self, &[name.as_str()], &search);
-                let anywhere = self.nav.iter().any(|entry| self.search_hits(entry, &search) > 0);
-                let note = if search.is_empty() {
-                    String::new()
-                } else if !anywhere {
-                    format!("No setting matches \u{201c}{}\u{201d}.", self.search.trim())
-                } else if rows.is_empty() {
-                    format!(
-                        "Nothing on this page matches \u{201c}{}\u{201d}. Pages with matches are lit in the sidebar.",
-                        self.search.trim()
-                    )
-                } else {
-                    let hits = rows.iter().filter(|r| !matches!(r.kind.as_str(), "group" | "end" | "intro")).count();
-                    format!("{hits} matching \u{201c}{}\u{201d}", self.search.trim())
-                };
-                window.set_page_title(name.into());
-                window.set_page_note(note.into());
-                sync(&self.models.settings, rows);
-            }
+            _ => self.refresh_settings_page(&window),
         }
+    }
+
+    /// Essentials or one of the schema's own pages, with its "only changed" filter.
+    fn refresh_settings_page(&mut self, window: &AppWindow) {
+        let (title, sections, intro) = match self.nav.get(self.current) {
+            Some(NavEntry::Essentials) => {
+                let intro = "The settings most players change. Everything else is on the pages below.";
+                ("Essentials".to_string(), pages::settings::essentials(self), intro.to_string())
+            }
+            Some(NavEntry::Settings(name)) => {
+                let pages = self.schema_pages(&[name.as_str()]);
+                let intro = pages.first().map_or_default(|p| p.intro.clone());
+                (name.clone(), pages.into_iter().flat_map(|p| p.groups).collect(), intro)
+            }
+            _ => return,
+        };
+        let changed = pages::settings::count_changed(self, &sections);
+        let rows = if self.only_changed {
+            let only = pages::settings::keep_changed(self, sections);
+            pages::settings::rows(self, &only)
+        } else {
+            pages::settings::rows(self, &sections)
+        };
+        let note = if self.only_changed && changed == 0 {
+            "Nothing here differs from its default.".to_string()
+        } else {
+            intro
+        };
+        window.set_page_title(title.into());
+        window.set_page_note(note.into());
+        window.set_page_changed(i32::try_from(changed).unwrap_or(i32::MAX));
+        window.set_only_changed(self.only_changed);
+        sync(&self.models.settings, rows);
     }
 
     fn refresh_shell(&self, window: &AppWindow) {
@@ -934,58 +913,38 @@ impl App {
         window.set_campaign_badge(self.campaign.badge.into());
         window.set_campaign_name(self.campaign.name.to_uppercase().into());
         window.set_campaign_cover(self.cover(self.campaign.id));
-        let install_needed = self.install_needed();
-        let needs_fallout1 = self.campaign.id == "ettu"
-            && !install_needed
-            && !crate::backend::ettu_install::has_fallout1_data(&self.paths);
-        let subtitle = if install_needed {
-            "Not installed".to_string()
-        } else if needs_fallout1 {
-            "Needs Fallout 1's data: see Campaigns".to_string()
-        } else if self.store.catalog.headlines.is_empty() {
-            if self.campaign.id == "ce" { "Community Edition".to_string() } else { "Ready to play".to_string() }
-        } else {
-            self.store.catalog.headlines.join(" \u{b7} ")
+        let readiness = readiness(&self.paths, self.campaign);
+        let subtitle = match readiness {
+            Readiness::NoGameFiles => "Game files not found".to_string(),
+            Readiness::NotInstalled => "Not installed".to_string(),
+            Readiness::NeedsFallout1Data => "Needs Fallout 1's data".to_string(),
+            Readiness::Ready if !self.store.catalog.headlines.is_empty() => {
+                self.store.catalog.headlines.join(" \u{b7} ")
+            }
+            Readiness::Ready if self.campaign.id == "ce" => "Community Edition".to_string(),
+            Readiness::Ready => "Ready to play".to_string(),
         };
         window.set_campaign_subtitle(subtitle.into());
-        window.set_campaign_warn(install_needed || needs_fallout1);
+        window.set_campaign_warn(readiness != Readiness::Ready);
         window.set_version(env!("CARGO_PKG_VERSION").into());
         window.set_update(self.launcher_update.clone().unwrap_or_default().into());
         window.set_saved_flash(self.saved_until.is_some());
+        window.set_search(self.search.clone().into());
 
-        let switch_items = CAMPAIGNS
-            .iter()
-            .map(|c| SwitchItem {
-                id: c.id.into(),
-                badge: c.badge.into(),
-                name: c.name.into(),
-                accent: super::images::color_from_hex(c.accent),
-                installed: c.is_installed(&self.paths),
-                current: c.id == self.campaign.id,
-            })
-            .collect();
-        sync(&self.models.campaigns, switch_items);
-
-        let search = self.search.trim().to_lowercase();
         let mut last_header = "";
         let mut nav_items = Vec::new();
         for entry in &self.nav {
             let header = match entry {
-                NavEntry::Play | NavEntry::Campaigns => "",
-                NavEntry::Settings(_) => "SETTINGS",
-                NavEntry::Rpu | NavEntry::Mods | NavEntry::Launcher => "CONTENT & TOOLS",
+                NavEntry::Play | NavEntry::Mods | NavEntry::Rpu => "",
+                NavEntry::Essentials | NavEntry::Settings(_) | NavEntry::Launcher => "SETTINGS",
             };
             let shown_header = if header == last_header { "" } else { header };
             last_header = header;
-            let hits = if search.is_empty() { 0 } else { self.search_hits(entry, &search) };
-            let searchable = !entry.settings_pages().is_empty();
             nav_items.push(NavItem {
                 key: entry.key().into(),
-                label: entry.label().into(),
+                label: entry.label().to_uppercase().into(),
                 header: shown_header.into(),
                 attention: self.nav_needs_attention(entry),
-                enabled: search.is_empty() || !searchable || hits > 0,
-                hits: i32::try_from(hits).unwrap_or(i32::MAX),
             });
         }
         sync(&self.models.nav, nav_items);
@@ -994,7 +953,7 @@ impl App {
     /// Whether a nav entry needs the player's attention: its label turns amber with `[!]`.
     fn nav_needs_attention(&self, entry: &NavEntry) -> bool {
         match entry {
-            NavEntry::Play => self.install_needed(),
+            NavEntry::Play => !self.is_ready(),
             NavEntry::Rpu => self.rpu_pending_update.is_some(),
             _ => false,
         }
@@ -1003,53 +962,37 @@ impl App {
     /// The launch bar says exactly what the button starts: which save, or the main menu, or
     /// what has to happen first.
     fn refresh_launch_bar(&mut self, window: &AppWindow) {
-        let install_needed = self.install_needed();
+        let ready = self.is_ready();
         let mut thumb = None;
-        let (label, title, detail) = if self.ce_installing {
-            ("INSTALLING\u{2026}".to_string(), "Installing Fallout 2 CE".to_string(), String::new())
-        } else if install_needed && self.campaign.id == "ce" {
+        let (label, title, detail) = if !ready {
             (
-                "INSTALL CE".to_string(),
-                "Fallout 2 CE isn't installed yet".to_string(),
-                "The launcher downloads the Community Edition engine, then you can play.".to_string(),
+                "FINISH SETUP".to_string(),
+                format!("{} isn't ready to play yet", self.campaign.name),
+                self.job_stages
+                    .get(self.campaign.id)
+                    .cloned()
+                    .unwrap_or_else(|| "The Play page shows what's left to do.".to_string()),
             )
-        } else if install_needed {
+        } else if let Some(save) = self.play.selected().cloned() {
+            thumb = self.play.thumbnail(&save);
+            let which = if self.play.is_latest() { "Latest save".to_string() } else { format!("Slot {}", save.slot) };
+            let ago = pages::play::time_ago(save.mtime.elapsed().unwrap_or_default());
             (
-                "GO TO CAMPAIGNS".to_string(),
-                format!("{} isn't installed yet", self.campaign.name),
-                "Install it from the Campaigns page.".to_string(),
+                self.play.launch_label(),
+                format!("{} \u{b7} {}", save.name, save.location),
+                format!("{which} \u{b7} {} \u{b7} saved {ago}", save.game_date),
             )
         } else {
-            let selected = self.play.selected().cloned();
-            let mode = self.play.mode.clone();
-            match (mode.as_str(), selected) {
-                ("menu", _) | (_, None) => (
-                    "PLAY  \u{25b6}".to_string(),
-                    format!("{} \u{b7} main menu", self.campaign.name),
-                    "Start a new game, or load a save in-game.".to_string(),
-                ),
-                (mode, Some(save)) => {
-                    thumb = self.play.thumbnail(&save);
-                    let (label, which) = if mode == "continue" {
-                        ("CONTINUE  \u{25b6}".to_string(), "Latest save".to_string())
-                    } else {
-                        (format!("LOAD SLOT {}  \u{25b6}", save.slot), format!("Slot {}", save.slot))
-                    };
-                    let detail = format!(
-                        "{which} \u{b7} {} \u{b7} saved {}",
-                        save.game_date,
-                        pages::play::time_ago(save.mtime.elapsed().unwrap_or_default())
-                    );
-                    (label, format!("{} \u{b7} {}", save.name, save.location), detail)
-                }
-            }
+            (
+                self.play.launch_label(),
+                format!("{} \u{b7} main menu", self.campaign.name),
+                "Start a new game, or load a save in-game.".to_string(),
+            )
         };
         window.set_launch_label(label.into());
         window.set_launch_title(title.into());
         window.set_launch_detail(detail.into());
-        window.set_launch_warn(install_needed && !self.ce_installing);
-        window.set_launch_busy(self.ce_installing);
-        window.set_launch_stage(self.job_stages.get("ce").cloned().unwrap_or_default().into());
+        window.set_launch_warn(!ready);
         window.set_launch_has_thumb(thumb.is_some());
         window.set_launch_thumb(thumb.unwrap_or_default());
     }

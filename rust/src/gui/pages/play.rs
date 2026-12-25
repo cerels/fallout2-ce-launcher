@@ -1,5 +1,6 @@
-//! The Play page: how to start (latest save, main menu, or a picked save) and the save
-//! picker with thumbnails. The selected save's Back up / Export / Delete actions run through
+//! The Play page's saves: the picker with thumbnails and what the launch button starts. (The
+//! campaign tiles, setup steps and Manage panel around it are `pages::campaigns`.) The
+//! selected save's Back up / Export / Delete actions run through
 //! `backend::save_files`.
 
 use std::cell::RefCell;
@@ -24,7 +25,8 @@ use crate::gui::{AppWindow, PlayApi, SaveCard};
 
 pub struct PlayPage {
     pub saves: Vec<SaveGame>,
-    /// "continue" (latest save), "menu" or "slot" (the picked `slot`).
+    /// What the launch button starts: "continue" (latest save), "slot" (the picked `slot`), or
+    /// "menu" when there are no saves.
     pub mode: String,
     pub slot: Option<u32>,
     palette: Option<Vec<(u8, u8, u8)>>,
@@ -48,15 +50,27 @@ impl PlayPage {
 
     /// The save the launch button will load, if any.
     pub fn selected(&self) -> Option<&SaveGame> {
-        if self.mode == "menu" {
-            return None;
-        }
         self.slot.and_then(|slot| self.save_in_slot(slot))
     }
 
-    fn choose(&mut self, mode: &str, slot: Option<u32>) {
-        self.mode = mode.to_string();
-        self.slot = if mode == "continue" { self.saves.first().map(|s| s.slot) } else { slot };
+    /// Whether the picked save is simply the newest one.
+    pub fn is_latest(&self) -> bool {
+        self.mode == "continue"
+    }
+
+    /// What the launch button says.
+    pub fn launch_label(&self) -> String {
+        match (self.mode.as_str(), self.slot) {
+            ("continue", _) => "CONTINUE  \u{25b6}".to_string(),
+            ("slot", Some(slot)) => format!("LOAD SLOT {slot}  \u{25b6}"),
+            _ => "PLAY  \u{25b6}".to_string(),
+        }
+    }
+
+    fn pick(&mut self, slot: u32) {
+        let newest = self.saves.first().map(|s| s.slot);
+        self.mode = if newest == Some(slot) { "continue" } else { "slot" }.to_string();
+        self.slot = Some(slot);
     }
 
     /// A save's thumbnail, decoded on first use. `None` when the save has none or the game's
@@ -104,30 +118,37 @@ pub fn refresh(app: &mut App, window: &AppWindow) {
         }
         None => api.set_has_selected(false),
     }
-    api.set_mode(play.mode.clone().into());
+    api.set_latest(play.is_latest());
+    api.set_launch_label(play.launch_label().into());
 }
 
 pub fn wire(app: &Rc<RefCell<App>>, window: &AppWindow) {
     let api = window.global::<PlayApi>();
     let a = app.clone();
-    api.on_choose_mode(move |mode| with_app(&a, move |app| app.play.choose(&mode, None)));
+    api.on_select(move |slot| with_app(&a, move |app| pick(app, slot)));
     let a = app.clone();
-    api.on_select(move |slot| {
-        with_app(&a, move |app| app.play.choose("slot", u32::try_from(slot).ok()));
-    });
+    api.on_play(move || with_app(&a, App::on_play_clicked));
     let a = app.clone();
     api.on_play_now(move |slot| {
         with_app(&a, move |app| {
-            app.play.choose("slot", u32::try_from(slot).ok());
-            app.on_play_or_install_clicked();
+            pick(app, slot);
+            app.on_play_clicked();
         });
     });
+    let a = app.clone();
+    api.on_play_menu(move || with_app(&a, App::on_play_menu_clicked));
     let a = app.clone();
     api.on_back_up(move |slot| with_app(&a, move |app| back_up(app, slot)));
     let a = app.clone();
     api.on_export(move |slot| with_app(&a, move |app| export(app, slot)));
     let a = app.clone();
     api.on_delete(move |slot| with_app(&a, move |app| ask_delete(app, slot)));
+}
+
+fn pick(app: &mut App, slot: i32) {
+    if let Ok(slot) = u32::try_from(slot) {
+        app.play.pick(slot);
+    }
 }
 
 fn save_for(app: &App, slot: i32) -> Option<SaveGame> {
@@ -186,6 +207,7 @@ pub(crate) fn delete_save_now(app: &mut App, slot: u32) {
         Ok(backup) => {
             log::info(format_args!("save slot {slot} deleted, copy kept at {}", backup.display()));
             app.play = PlayPage::new(&app.paths);
+            app.refresh_last_saves();
         }
         Err(e) => app.show_error("Couldn't delete the save", &friendly(&e)),
     }

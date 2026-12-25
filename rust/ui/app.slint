@@ -1,17 +1,18 @@
-// The launcher window: a sidebar (campaign switcher, search, page list), the current page
-// in a scroll area, and a launch bar that says exactly what the big button will start.
+// The launcher window: a sidebar (active campaign, search, page list), the current page in a
+// scroll area, and on every page but Play a launch bar that says what its button will start.
 // All state lives in Rust (`gui::app::App`); this file only lays it out and reports clicks.
 
 import { Theme } from "theme.slint";
-import { Body, Muted, Small, Mono, Button, Spinner, TextField, Scroller, PageHeader } from "widgets.slint";
+import { Body, Mono, Button, TextField, Scroller, PageHeader } from "widgets.slint";
 import { SettingItem, SettingsApi, SettingsList } from "settings.slint";
 import { SaveCard, PlayApi, PlayPage } from "play.slint";
-import { CampaignCard, CampaignsApi, CampaignsPage } from "campaigns.slint";
+import { CampaignTile, SetupStep, CampaignsApi } from "campaigns.slint";
+import { SearchHit, SearchApi, SearchPage } from "search.slint";
 import { ModItem, ModsApi, ModsPage } from "mods.slint";
 import { BundledItem, RpuApi, RpuPage } from "rpu.slint";
 import { FolderLink, InfoLine, LauncherApi, LauncherPage } from "launcher.slint";
 
-export { Theme, SettingItem, SettingsApi, SaveCard, PlayApi, CampaignCard, CampaignsApi, ModItem, ModsApi, BundledItem, RpuApi, FolderLink, InfoLine, LauncherApi }
+export { Theme, SettingItem, SettingsApi, SaveCard, PlayApi, CampaignTile, SetupStep, CampaignsApi, SearchHit, SearchApi, ModItem, ModsApi, BundledItem, RpuApi, FolderLink, InfoLine, LauncherApi }
 
 export struct NavItem {
     key: string,
@@ -19,23 +20,11 @@ export struct NavItem {
     // Section label to draw above this entry ("" for none).
     header: string,
     attention: bool,
-    enabled: bool,
-    hits: int,
-}
-
-export struct SwitchItem {
-    id: string,
-    badge: string,
-    name: string,
-    accent: color,
-    installed: bool,
-    current: bool,
 }
 
 component NavButton inherits Rectangle {
     in property <NavItem> item;
     in property <bool> current;
-    in property <bool> searching;
     callback clicked();
 
     height: 34px;
@@ -43,7 +32,6 @@ component NavButton inherits Rectangle {
     border-radius: Theme.radius-small;
     border-width: focus.has-focus ? 2px : 0px;
     border-color: Theme.accent;
-    opacity: item.enabled ? 1 : 0.35;
     accessible-role: tab;
     accessible-label: item.label;
 
@@ -63,6 +51,7 @@ component NavButton inherits Rectangle {
             font-weight: root.current ? 700 : 400;
             vertical-alignment: center;
             overflow: elide;
+            horizontal-stretch: 1;
         }
         if item.attention: Mono {
             text: "[!]";
@@ -71,17 +60,8 @@ component NavButton inherits Rectangle {
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
-        if root.searching && item.hits > 0: Mono {
-            text: item.hits;
-            color: Theme.accent;
-            font-size: 12px;
-            vertical-alignment: center;
-            horizontal-alignment: right;
-            horizontal-stretch: 0;
-        }
     }
     focus := FocusScope {
-        enabled: item.enabled;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
                 root.clicked();
@@ -91,7 +71,6 @@ component NavButton inherits Rectangle {
         }
     }
     touch := TouchArea {
-        enabled: item.enabled;
         mouse-cursor: pointer;
         clicked => {
             focus.focus();
@@ -117,7 +96,6 @@ export component AppWindow inherits Window {
     in property <string> campaign-subtitle;
     in property <bool> campaign-warn;
     in property <image> campaign-cover;
-    in property <[SwitchItem]> campaigns;
     in property <[NavItem]> nav;
     in property <string> current;
     in-out property <string> search;
@@ -131,6 +109,9 @@ export component AppWindow inherits Window {
     // RPU and Launcher pages.
     in property <string> page-title;
     in property <string> page-note;
+    // How many settings on the page differ from their default, and whether only those show.
+    in property <int> page-changed;
+    in property <bool> only-changed;
     in property <[SettingItem]> page-settings;
 
     // Launch bar
@@ -140,8 +121,6 @@ export component AppWindow inherits Window {
     in property <image> launch-thumb;
     in property <bool> launch-has-thumb;
     in property <bool> launch-warn;
-    in property <bool> launch-busy;
-    in property <string> launch-stage;
 
     // Dialog: kind is "error", "info" or "confirm".
     in property <bool> dialog-open;
@@ -154,7 +133,7 @@ export component AppWindow inherits Window {
 
     callback navigate(string);
     callback search-edited(string);
-    callback switch-campaign(string);
+    callback toggle-only-changed();
     callback launch();
     callback dialog-confirm();
     callback dialog-cancel();
@@ -168,11 +147,7 @@ export component AppWindow inherits Window {
         clipboard-helper.copy();
     }
 
-    public function focus-launch() {
-        launch-button.focus-me();
-    }
-
-    property <bool> on-settings-page: root.current != "play" && root.current != "campaigns" && root.current != "mods" && root.current != "rpu" && root.current != "launcher";
+    property <bool> on-settings-page: root.current != "play" && root.current != "search" && root.current != "mods" && root.current != "rpu" && root.current != "launcher";
 
     changed current => {
         scroller.content-y = 0;
@@ -210,9 +185,9 @@ export component AppWindow inherits Window {
                     width: 248px;
                     background: Theme.panel;
                     VerticalLayout {
-                        // Campaign header: the top of the cover art behind the switcher.
+                        // The active campaign, over the top of its cover art. Picked on the Play page.
                         Rectangle {
-                            height: 150px;
+                            height: 96px;
                             clip: true;
                             Image {
                                 width: parent.width;
@@ -227,136 +202,34 @@ export component AppWindow inherits Window {
                             Rectangle {
                                 background: @linear-gradient(180deg, Theme.panel.transparentize(80%) 0%, Theme.panel 100%);
                             }
-                            switcher := Rectangle {
-                                x: 12px;
-                                y: parent.height - 64px;
-                                width: parent.width - 24px;
-                                height: 34px;
-                                border-radius: Theme.radius-small;
-                                border-width: switcher-focus.has-focus ? 2px : 1px;
-                                border-color: switcher-focus.has-focus ? Theme.accent : Theme.line-strong;
-                                background: switcher-touch.has-hover ? Theme.raised : Theme.void.transparentize(30%);
-                                accessible-role: combobox;
-                                accessible-label: "Campaign: " + root.campaign-name;
+                            VerticalLayout {
+                                padding: 14px;
+                                padding-bottom: 6px;
+                                alignment: end;
+                                spacing: 3px;
                                 HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
                                     spacing: 8px;
                                     Mono {
                                         text: "[" + root.campaign-badge + "]";
                                         color: Theme.accent;
                                         font-weight: 700;
-                                        vertical-alignment: center;
                                         horizontal-stretch: 0;
                                     }
                                     Mono {
                                         text: root.campaign-name;
+                                        horizontal-stretch: 1;
                                         color: Theme.strong;
                                         font-weight: 700;
-                                        vertical-alignment: center;
                                         overflow: elide;
                                     }
-                                    Mono {
-                                        text: "▾";
-                                        color: Theme.accent;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 0;
-                                    }
                                 }
-                                switcher-focus := FocusScope {
-                                    key-pressed(event) => {
-                                        if (event.text == Key.Return || event.text == " ") {
-                                            switcher-popup.show();
-                                            return accept;
-                                        }
-                                        reject
-                                    }
+                                Text {
+                                    text: root.campaign-subtitle;
+                                    font-family: Theme.sans;
+                                    font-size: Theme.small;
+                                    color: root.campaign-warn ? Theme.warning : Theme.muted;
+                                    overflow: elide;
                                 }
-                                switcher-touch := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        switcher-focus.focus();
-                                        switcher-popup.show();
-                                    }
-                                }
-                                switcher-popup := PopupWindow {
-                                    x: 0;
-                                    y: parent.height + 2px;
-                                    width: 280px;
-                                    Rectangle {
-                                        background: Theme.raised;
-                                        border-width: 1px;
-                                        border-color: Theme.accent;
-                                        border-radius: Theme.radius-small;
-                                        VerticalLayout {
-                                            padding: 4px;
-                                            for c in root.campaigns: Rectangle {
-                                                height: 32px;
-                                                background: c.current ? Theme.accent-wash : c-touch.has-hover && c.installed ? Theme.hover : transparent;
-                                                opacity: c.installed ? 1 : 0.45;
-                                                HorizontalLayout {
-                                                    padding-left: 8px;
-                                                    padding-right: 8px;
-                                                    spacing: 8px;
-                                                    Mono {
-                                                        text: "[" + c.badge + "]";
-                                                        color: c.accent;
-                                                        font-weight: 700;
-                                                        vertical-alignment: center;
-                                                        horizontal-stretch: 0;
-                                                    }
-                                                    Mono {
-                                                        text: c.name;
-                                                        color: Theme.text;
-                                                        vertical-alignment: center;
-                                                        horizontal-alignment: left;
-                                                        horizontal-stretch: 1;
-                                                    }
-                                                    if !c.installed: Mono {
-                                                        text: "not installed";
-                                                        color: Theme.muted;
-                                                        font-size: 11px;
-                                                        vertical-alignment: center;
-                                                        horizontal-stretch: 0;
-                                                    }
-                                                }
-                                                c-touch := TouchArea {
-                                                    enabled: c.installed && !c.current;
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.switch-campaign(c.id); }
-                                                }
-                                            }
-                                            Rectangle {
-                                                height: 1px;
-                                                background: Theme.line;
-                                            }
-                                            Rectangle {
-                                                height: 32px;
-                                                background: manage-touch.has-hover ? Theme.hover : transparent;
-                                                Mono {
-                                                    x: 8px;
-                                                    text: "Install or manage campaigns…";
-                                                    color: Theme.accent;
-                                                    vertical-alignment: center;
-                                                }
-                                                manage-touch := TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.navigate("campaigns"); }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Text {
-                                x: 14px;
-                                y: parent.height - 24px;
-                                width: parent.width - 28px;
-                                text: root.campaign-subtitle;
-                                font-family: Theme.sans;
-                                font-size: Theme.small;
-                                color: root.campaign-warn ? Theme.warning : Theme.muted;
-                                overflow: elide;
                             }
                         }
 
@@ -367,9 +240,10 @@ export component AppWindow inherits Window {
                             vertical-stretch: 1;
                             search-field := TextField {
                                 text <=> root.search;
-                                placeholder: "> search settings";
+                                placeholder: "> search";
                                 mono: true;
-                                label: "Search settings";
+                                clearable: true;
+                                label: "Search settings, pages, campaigns and mods";
                                 edited(text) => { root.search-edited(text); }
                             }
                             Rectangle { height: 8px; }
@@ -396,7 +270,6 @@ export component AppWindow inherits Window {
                                         NavButton {
                                             item: item;
                                             current: item.key == root.current;
-                                            searching: root.search != "";
                                             clicked => { root.navigate(item.key); }
                                         }
                                     }
@@ -448,7 +321,9 @@ export component AppWindow inherits Window {
                 scroller := Scroller {
                     horizontal-stretch: 1;
                     if root.current == "play": PlayPage { }
-                    if root.current == "campaigns": CampaignsPage { }
+                    if root.current == "search": SearchPage {
+                        settings: root.page-settings;
+                    }
                     if root.current == "mods": ModsPage { }
                     if root.current == "rpu": RpuPage {
                         settings: root.page-settings;
@@ -458,11 +333,22 @@ export component AppWindow inherits Window {
                     }
                     if root.on-settings-page: VerticalLayout {
                         spacing: 18px;
-                        PageHeader {
-                            title: root.page-title;
-                        }
-                        if root.page-note != "": Muted {
-                            text: root.page-note;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            PageHeader {
+                                title: root.page-title;
+                                intro: root.page-note;
+                                horizontal-stretch: 1;
+                            }
+                            if root.page-changed > 0 || root.only-changed: VerticalLayout {
+                                alignment: start;
+                                horizontal-stretch: 0;
+                                Button {
+                                    text: root.only-changed ? "Show all settings" : "Show only changed (" + root.page-changed + ")";
+                                    kind: root.only-changed ? "primary" : "normal";
+                                    clicked => { root.toggle-only-changed(); }
+                                }
+                            }
                         }
                         SettingsList {
                             items: root.page-settings;
@@ -471,9 +357,9 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Launch bar
-            Rectangle {
-                height: 84px;
+            // Launch bar. The Play page has its own launch button, next to the picked save.
+            if root.current != "play": Rectangle {
+                height: 68px;
                 background: Theme.panel;
                 Rectangle {
                     y: 0;
@@ -483,11 +369,11 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
-                    padding-top: 15px;
-                    padding-bottom: 15px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
                     spacing: 14px;
                     if root.launch-has-thumb: Rectangle {
-                        width: 94px;
+                        width: 74px;
                         border-radius: Theme.radius-small;
                         border-width: 1px;
                         border-color: Theme.line-strong;
@@ -511,23 +397,19 @@ export component AppWindow inherits Window {
                             color: root.launch-warn ? Theme.warning : Theme.strong;
                             overflow: elide;
                         }
-                        if !root.launch-busy: Text {
+                        Text {
                             text: root.launch-detail;
                             font-family: Theme.sans;
                             font-size: Theme.small;
                             color: Theme.muted;
                             overflow: elide;
                         }
-                        if root.launch-busy: Spinner {
-                            stage: root.launch-stage;
-                        }
                     }
-                    launch-button := Button {
-                        width: 300px;
-                        large: true;
+                    Button {
+                        width: 240px;
+                        height: 44px;
                         text: root.launch-label;
                         kind: "primary";
-                        enabled: !root.launch-busy;
                         horizontal-stretch: 0;
                         accessible-description: root.launch-title;
                         clicked => { root.launch(); }
@@ -607,9 +489,5 @@ export component AppWindow inherits Window {
             }
         }
         TouchArea { }
-    }
-
-    init => {
-        launch-button.focus-me();
     }
 }

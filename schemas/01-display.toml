@@ -12,6 +12,7 @@ type = "resolution"
 default = "640x480"
 help = "Size of the game window or screen in physical pixels."
 shared = true
+essential = true
 
 [[group.setting]]
 section = "screen"
@@ -22,6 +23,7 @@ default = "0"
 help = "Borderless window usually gives the smoothest result."
 options = [["0", "Fullscreen"], ["1", "Windowed"], ["2", "Borderless window"]]
 shared = true
+essential = true
 
 [[group.setting]]
 section = "screen"
@@ -33,6 +35,7 @@ help = "Draws the game at a lower resolution and enlarges it. Higher = bigger UI
 options = [["1", "1× (tiny UI, most map visible)"], ["2", "2×"], ["3", "3×"], ["4", "4×"]]
 hint = "scale"
 shared = true
+essential = true
 
 [[group.setting]]
 section = "screen"
@@ -54,6 +57,7 @@ label = "Opening movies"
 type = "choice"
 default = "0"
 options = [["0", "Play all"], ["1", "Skip movies"], ["2", "Skip movies and splash screen"]]
+essential = true
 
 [[group.setting]]
 section = "ui"

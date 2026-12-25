@@ -437,12 +437,19 @@ export component TextField inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> mono: false;
     in property <string> label;
+    // Show a clear button while there's text; Esc clears it too.
+    in property <bool> clearable: false;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
     callback accepted(string);
     callback focus-lost(string);
     public function focus-input() {
         input.focus();
+    }
+
+    function clear() {
+        root.text = "";
+        root.edited("");
     }
 
     changed value => {
@@ -475,7 +482,7 @@ export component TextField inherits Rectangle {
     }
     input := TextInput {
         x: 10px;
-        width: parent.width - 20px;
+        width: parent.width - (root.clearable ? 40px : 20px);
         height: parent.height;
         text <=> root.text;
         read-only: root.read-only;
@@ -489,10 +496,38 @@ export component TextField inherits Rectangle {
         single-line: true;
         accessible-label: root.label;
         edited => { root.edited(self.text); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.clearable && root.text != "") {
+                root.clear();
+                return accept;
+            }
+            reject
+        }
         accepted => { root.accepted(self.text); }
         changed has-focus => {
             if (!self.has-focus) {
                 root.focus-lost(self.text);
+            }
+        }
+    }
+    if root.clearable && root.text != "": Rectangle {
+        x: parent.width - self.width;
+        width: 30px;
+        accessible-role: button;
+        accessible-label: "Clear";
+        accessible-action-default => { root.clear(); }
+        Mono {
+            text: "×";
+            font-size: 16px;
+            color: clear-touch.has-hover ? Theme.strong : Theme.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        clear-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clear();
+                input.focus();
             }
         }
     }

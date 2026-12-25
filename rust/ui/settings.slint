@@ -7,7 +7,7 @@ import { Theme } from "theme.slint";
 import { Body, Small, Mono, Toggle, Choice, Slider, NumberBox, TextField, KeyCapture, Button } from "widgets.slint";
 
 export struct SettingItem {
-    // "group", "end", "bool", "choice", "resolution", "key", "volume", "int", "float", "text"
+    // "locked" (a warning above the rows), "group", "end", "bool", "choice", "resolution", "key", "volume", "int", "float", "text"
     kind: string,
     id: string,
     label: string,
@@ -52,10 +52,9 @@ component SettingControl inherits HorizontalLayout {
     spacing: 8px;
 
     if item.can-reset: Button {
-        text: "↺";
+        text: "Reset";
         kind: "quiet";
         compact: true;
-        width: 28px;
         enabled: item.enabled;
         accessible-label: "Reset " + item.label + " to default";
         clicked => { SettingsApi.reset(item.id); }
@@ -187,9 +186,9 @@ component SettingRow inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if item.shared: Mono {
-                    text: "[shared]";
+                    text: "shared by all campaigns";
                     font-size: 11px;
-                    color: Theme.accent;
+                    color: Theme.muted;
                     vertical-alignment: center;
                 }
             }
@@ -249,6 +248,28 @@ export component SettingsList inherits VerticalLayout {
                         background: Theme.line;
                     }
                 }
+                if item.help != "": Small {
+                    text: item.help;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if item.kind == "locked": VerticalLayout {
+            padding-bottom: 18px;
+            Rectangle {
+                background: Theme.warning.transparentize(92%);
+                border-width: 1px;
+                border-color: Theme.warning.transparentize(40%);
+                border-radius: Theme.radius;
+                VerticalLayout {
+                    padding: 14px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    Body {
+                        text: item.help;
+                    }
+                }
             }
         }
         if item.kind == "intro": Rectangle {
@@ -276,7 +297,7 @@ export component SettingsList inherits VerticalLayout {
                 }
             }
         }
-        if item.kind != "group" && item.kind != "end" && item.kind != "intro": SettingRow {
+        if item.kind != "group" && item.kind != "end" && item.kind != "intro" && item.kind != "locked": SettingRow {
             item: item;
         }
     }

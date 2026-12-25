@@ -12,6 +12,7 @@ type = "choice"
 default = "1"
 help = "Affects skill checks."
 options = [["0", "Easy"], ["1", "Normal"], ["2", "Hard"]]
+essential = true
 
 [[group.setting]]
 section = "preferences"
@@ -20,6 +21,7 @@ label = "Combat difficulty"
 type = "choice"
 default = "1"
 options = [["0", "Wimpy"], ["1", "Normal"], ["2", "Rough"]]
+essential = true
 
 [[group.setting]]
 section = "preferences"
@@ -28,6 +30,7 @@ label = "Violence"
 type = "choice"
 default = "3"
 options = [["0", "None"], ["1", "Minimal"], ["2", "Normal"], ["3", "Maximum blood"]]
+essential = true
 
 [[group]]
 name = "Movement & doors"
@@ -40,6 +43,7 @@ label = "Movement"
 type = "choice"
 default = "0"
 options = [["0", "Walk (hold Shift to run)"], ["1", "Always run"]]
+essential = true
 
 [[group.setting]]
 section = "preferences"
