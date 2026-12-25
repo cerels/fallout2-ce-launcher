@@ -20,7 +20,7 @@ pub struct Campaign {
     pub subdir: &'static str,
     /// Candidate engine binary filenames, checked in order.
     pub bin_names: &'static [&'static str],
-    /// Short bracket-text code shown everywhere in the terminal chrome (sidebar switcher, nav) -
+    /// Short bracket-text code shown everywhere in the terminal chrome (the sidebar header) -
     /// see `GLOSSARY.md`'s "Badge" entry and `docs/adr/0008-terminal-skin-escalation.md`.
     pub badge: &'static str,
     /// Badge color (hex).

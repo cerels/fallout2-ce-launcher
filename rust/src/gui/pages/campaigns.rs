@@ -321,7 +321,11 @@ fn detect_fallout1_master_dat(paths: &Paths) -> Option<PathBuf> {
     siblings.sort();
     siblings.into_iter().find_map(|dir| {
         let candidate = paths.ci_path("MASTER.DAT", Some(&dir));
-        candidate.is_file().then_some(candidate)
+        // Fallout 2 has a master.dat too, so skip a second copy of it.
+        let is_fallout2 = ["fallout2.exe", "fallout2-ce", "fallout2.cfg"]
+            .iter()
+            .any(|name| paths.ci_path(name, Some(&dir)).is_file());
+        (candidate.is_file() && !is_fallout2).then_some(candidate)
     })
 }
 
@@ -377,7 +381,7 @@ pub(crate) fn add_to_steam_now(app: &mut App, campaign: &'static Campaign) {
     }
 }
 
-/// Record which files an install just put down, for "Verify install" later. A failure here
+/// Record which files an install just put down, for "Verify files" later. A failure here
 /// only costs verify its manifest checks, so it's logged rather than failing the install.
 pub(crate) fn record_install_manifest(paths: &Paths, campaign: &Campaign) {
     if let Err(e) = campaign_files::record_manifest(paths, campaign) {
@@ -535,5 +539,27 @@ pub(crate) fn on_uninstall_done(app: &mut App, id: &'static str, result: Result<
         Err(e) => {
             app.show_error("Uninstall failed", &format!("{name}: {}", crate::gui::errors::friendly(&e)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallout1_is_found_next_door_but_a_second_fallout2_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["Fallout 2", "A second Fallout 2"] {
+            std::fs::create_dir(tmp.path().join(dir)).unwrap();
+            std::fs::write(tmp.path().join(dir).join("master.dat"), "").unwrap();
+            std::fs::write(tmp.path().join(dir).join("fallout2.cfg"), "").unwrap();
+        }
+        let paths = Paths::new(tmp.path().join("Fallout 2"));
+        assert_eq!(detect_fallout1_master_dat(&paths), None);
+
+        let master_dat = tmp.path().join("Fallout 1").join("MASTER.DAT");
+        std::fs::create_dir(tmp.path().join("Fallout 1")).unwrap();
+        std::fs::write(&master_dat, "").unwrap();
+        assert_eq!(detect_fallout1_master_dat(&paths), Some(master_dat));
     }
 }

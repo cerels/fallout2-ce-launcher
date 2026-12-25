@@ -1,5 +1,5 @@
 //! A campaign's own files as a whole: recording which files an install put down, checking
-//! them later ("Verify install"), and removing a campaign again ("Uninstall"). The
+//! them later ("Verify files"), and removing a campaign again ("Uninstall"). The
 //! per-campaign `*_install.rs` modules only know how to download and unpack; this module
 //! never downloads anything. Repair is simply running that campaign's installer again.
 //! See `docs/adr/0016-campaign-uninstall-and-verify.md`.
@@ -113,7 +113,7 @@ pub enum ProblemKind {
     DamagedArchive(String),
 }
 
-/// One thing "Verify install" found wrong.
+/// One thing "Verify files" found wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     /// Relative to the campaign root.
