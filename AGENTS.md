@@ -107,6 +107,9 @@ Each of these has an ADR with the reasoning. Don't reverse one without writing a
   icons like `[MOD]`, no simulated CRT effects, native window decorations
   ([0004](docs/adr/0004-rust-rewrite.md), [0008](docs/adr/0008-terminal-skin-escalation.md),
   [0010](docs/adr/0010-campaign-cover-art.md), [docs/terminal-ui-blueprint.md](docs/terminal-ui-blueprint.md)).
+- The Play page holds the campaign tiles, setup steps and saves; there's no separate Campaigns page.
+  Whether a campaign can be played is decided only by `backend::readiness`
+  ([0018](docs/adr/0018-play-page-is-the-front-door.md)).
 
 ## Schemas
 
@@ -120,7 +123,7 @@ afterwards: the schema tests catch malformed files.
 
 - Add or update tests in `backend/` for any behavior change there.
 - A new design decision, or a reversal of an old one, gets a new ADR in `docs/adr/` using the next
-  number (currently 0018). Follow the style of the existing ones: the decision, the options
+  number (currently 0019). Follow the style of the existing ones: the decision, the options
   considered, the consequences.
 - If a change affects what players see, update README.md's feature list, and the glossary if it
   adds a term.

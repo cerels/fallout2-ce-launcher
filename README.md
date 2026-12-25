@@ -7,12 +7,12 @@ conversions built on the same engine: [Fallout et Tu](https://github.com/rotator
 [Restoration Project](https://github.com/BGforgeNet/Fallout2_Restoration_Project) and the regular
 mods people actually run alongside them.
 
-![Campaigns page](docs/screenshots/campaigns.png)
+![Play page](docs/screenshots/play.png)
 
 <details>
-<summary>More screenshots (Play, Settings, Mods)</summary>
+<summary>More screenshots (Setup, Settings, Mods)</summary>
 
-![Play page](docs/screenshots/play.png)
+![Setting up Fallout et Tu](docs/screenshots/setup.png)
 ![A settings page](docs/screenshots/settings.png)
 ![Mods page](docs/screenshots/mods.png)
 
@@ -31,22 +31,26 @@ real labeled controls instead of raw config text, manage your mods and saves, an
 ## What it does
 
 - One launcher, every campaign. CE, Et Tu, Sonora and Nevada each get their own settings, mods and
-  saves, kept fully independent. Switch between them with one click on the sidebar badge, and the
-  launcher remembers the last one you played. (Olympus 2207 isn't supported yet; see
+  saves, kept fully independent. Switch between them with one click on the Play page, and the
+  launcher remembers the last one you used. (Olympus 2207 isn't supported yet; see
   [docs/adr/0002-olympus-not-supported.md](docs/adr/0002-olympus-not-supported.md).) Once
-  installed, each campaign (and CE itself) gets a "Check for updates" button on the Campaigns page,
-  plus "Verify install", which finds missing or damaged files and offers to repair them, and
+  installed, each campaign (and CE itself) gets a "Check for updates" button under "Manage…" on the Play
+  page, plus "Verify files", which finds missing or damaged files and offers to repair them, and
   "Uninstall", which keeps your saves so a later reinstall picks them back up (see
   [docs/adr/0016-campaign-uninstall-and-verify.md](docs/adr/0016-campaign-uninstall-and-verify.md)).
   Installs and updates are all or nothing: a failed or interrupted download never leaves a
-  half-installed campaign behind, and updating keeps your saves and settings.
+  half-installed campaign behind, and updating keeps your saves and settings. Closing the launcher
+  or starting the game while something is still downloading asks first.
+- Shows what's left to set up. A campaign that can't be played yet lists its steps, like Et Tu's
+  one-time extraction of your own Fallout 1 data, instead of a Play button that wouldn't work.
 - Tells you when it's out of date, too. The sidebar swaps its version number for an
   "Update" button the moment a newer launcher release exists - it opens the releases page, never
   downloads or replaces itself automatically (see
   [docs/adr/0012-launcher-self-update-notify-only.md](docs/adr/0012-launcher-self-update-notify-only.md)).
 - Every setting, as an actual control. Switches, dropdowns, sliders, key capture, resolution
   pickers: anything that used to mean editing a config file by hand. Changed-from-default values
-  are marked, search finds a setting by name, and one click resets it. The Restoration Project
+  can be listed on their own and reset with one click. An Essentials page gathers the handful most
+  players change, and search finds settings, pages, campaigns and mods from anywhere. The Restoration Project
   lives on its own tab inside the CE campaign, since it's an overlay for CE rather than a separate
   game.
 - A real save picker. Thumbnails, character name, location, in-game date. Continue your most
@@ -58,8 +62,8 @@ real labeled controls instead of raw config text, manage your mods and saves, an
   or Delete, even before you have them installed. Disabling a mod keeps it on disk (it's commented
   out, not deleted), so turning it back on doesn't mean reinstalling.
 - Installs the engine for you, not run on it. The launcher doesn't do anything with a vanilla
-  Fallout 2 install except offer to fix it: point it at one and pressing Play offers to download
-  and install `fallout2-ce` first, no separate step. Once that's done, you're on CE like everyone
+  Fallout 2 install except offer to fix it: point it at one and the Play page has an Install
+  button for `fallout2-ce`. Once that's done, you're on CE like everyone
   else.
 - Steam, done right. The Launcher page shows the exact Launch Options line for your OS with a
   Copy button, a second line for routing *Fallout 1's* own Steam entry straight into Et Tu, and an
@@ -84,8 +88,8 @@ Fallout 2/
 └── f2launcher          ← just this one file (chmod +x on Linux/macOS)
 ```
 
-That's it. No install step, nothing to unzip. If `fallout2-ce` isn't there yet, press **Play** and
-the launcher downloads and installs it for you. On macOS that means mounting fallout2-ce's `.dmg`
+That's it. No install step, nothing to unzip. If `fallout2-ce` isn't there yet, press **Install** on
+the Play page and the launcher downloads and sets it up for you. On macOS that means mounting fallout2-ce's `.dmg`
 and copying `Fallout II Community Edition.app` into the game folder, so there's nothing to drag
 across by hand.
 
@@ -107,17 +111,16 @@ you shouldn't need to type it by hand.
 
 ## A quick tour
 
-- Campaigns: the page to install Et Tu, Sonora, Nevada, or RPU for the first time, each shown
-  with its own cover art. The sidebar badge above it is the quick-switcher between whichever
-  campaigns you already have installed.
+- Play: a tile per campaign, with its own cover art. Pick one to install it or to see its saves.
+  The picked save sits next to the launch button; "Manage…" has updates, file checks and uninstall.
+- Essentials: the settings most players change, in one place.
 - Settings pages: one tab per settings area (Display, Interface, Gameplay, Combat Balance, Audio,
   and one per installed mod that ships its own settings). Use the search box in the sidebar if you
-  know roughly what you're looking for but not which tab it's on; it shows how many matches each
-  page has.
+  know roughly what you're looking for but not which tab it's on; the
+  results can be changed right there. "Show only changed" lists what differs from the defaults.
 - Mods: your numbered load order with up/down buttons to reorder it, plus the catalog of mods the launcher can fetch and
   install directly.
-- Play: your save picker (with back up, export and delete). The launch bar along the bottom of
-  every page shows exactly what pressing Play will start.
+- The launch bar along the bottom of every other page shows exactly what its button will start.
 
 ## Command-line options
 
@@ -127,7 +130,7 @@ a specific campaign from a different game's Steam entry):
 | Option | Effect |
 |---|---|
 | `--ui` | Always show the launcher window |
-| `--no-ui` | Skip the window and start the game directly |
+| `--no-ui` | Skip the window and start the game directly (the window still opens if the campaign isn't set up yet) |
 | `--campaign=<id>` | Force a specific campaign for this launch (`ce`, `ettu`, `sonora`, `nevada`) |
 | `--log` | Also write this session's diagnostics log to `launcher.log` next to the launcher |
 
@@ -149,13 +152,13 @@ crashes, a `launcher-crash.log` appears there too.
 
 | Campaign | Source | Notes |
 |---|---|---|
-| CE | installed from your existing game copy | runs [fallout2-ce](https://github.com/fallout2-ce/fallout2-ce); a vanilla copy gets offered the CE install automatically |
+| CE | installed from your existing game copy | runs [fallout2-ce](https://github.com/fallout2-ce/fallout2-ce); a vanilla copy gets offered the CE install on the Play page |
 | Fallout et Tu | [rotators/Fo1in2](https://github.com/rotators/Fo1in2) | installs into `Fallout1in2/` alongside your Fallout 2 copy |
 | Fallout: Sonora | [cambragol/Fallout-Sonora-English](https://github.com/cambragol/Fallout-Sonora-English) | installs into `Sonora/` |
 | Fallout 2: Nevada | [HogLord69/fallout-english-localization](https://github.com/HogLord69/fallout-english-localization) | installs into `Nevada/` |
 | Restoration Project | [BGforgeNet/Fallout2_Restoration_Project](https://github.com/BGforgeNet/Fallout2_Restoration_Project) | a content overlay for CE, not a separate campaign, with its own tab inside CE's menu |
 
-Cover art on each campaign's card is that campaign's own official promotional artwork, not
+Cover art on each campaign's tile is that campaign's own official promotional artwork, not
 something this project drew.
 
 Regular mods with one-click install from the Mods page today: Unofficial Patch, NPC Armor, Party
