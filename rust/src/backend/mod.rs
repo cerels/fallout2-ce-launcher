@@ -19,6 +19,7 @@ pub mod log;
 pub mod mod_catalog;
 pub mod nevada_install;
 pub mod paths;
+pub mod readiness;
 pub mod rpu_install;
 pub mod save_files;
 pub mod saves;

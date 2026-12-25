@@ -287,7 +287,7 @@ pub fn delete_flat_entry_files(paths: &Paths, entry_id: &str, target: &str, dat:
         for name in dat {
             let live = dest.join(name);
             let backed_up = backup_dir.join(name);
-            let restored = if backed_up.is_file() { std::fs::copy(&backed_up, &live).is_ok() } else { false };
+            let restored = backed_up.is_file() && std::fs::copy(&backed_up, &live).is_ok();
             if !restored && live.is_file() {
                 let _ = std::fs::remove_file(&live);
             }

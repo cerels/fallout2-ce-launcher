@@ -40,7 +40,7 @@ pub struct ModsPage {
     pub(crate) rows: Vec<ModRow>,
     initial: Vec<(String, bool)>,
     pending_updates: HashMap<String, String>,
-    busy: HashSet<String>,
+    pub(crate) busy: HashSet<String>,
     checked_for_updates: bool,
 }
 

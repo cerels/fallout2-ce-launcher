@@ -581,7 +581,8 @@ export component AppWindow inherits Window {
                         text: root.dialog-message;
                     }
                     init => {
-                        if (root.dialog-kind == "confirm") {
+                        // Enter does the safe thing: keep what a "danger" dialog would throw away.
+                        if (root.dialog-kind == "confirm" && root.dialog-danger) {
                             cancel-button.focus-me();
                         } else {
                             confirm-button.focus-me();

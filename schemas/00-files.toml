@@ -4,7 +4,7 @@
 [files]
 cfg = "fallout2.cfg"
 content = "data/config/game#patch.cfg"
-launcher = "launcher/launcher.ini"
+launcher = "launcher.ini"
 
 # Values for keys missing from a file come from this file inside a DAT archive.
 [defaults_from.content]

@@ -10,7 +10,7 @@ key = "show_launcher"
 label = "Show this launcher when starting the game"
 type = "bool"
 default = "1"
-help = "When off, starting from Steam goes straight into the game. Use the \"Fallout 2 Launcher\" entry in your app menu to get back here."
+help = "When off, starting the launcher goes straight into the game. To see this window again, start it with --ui."
 
 [[group.setting]]
 section = "launcher"

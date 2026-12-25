@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::gamepad::PadInput;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, Weak};
+use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, Weak};
 
 use crate::backend::campaigns::{CAMPAIGNS, Campaign, activate, active_campaign, by_id, save_last_campaign_id};
 use crate::backend::ce_install::{install_ce, needs_ce_install};
@@ -39,9 +39,18 @@ pub(crate) enum ConfirmAction {
     UninstallRpu,
     UninstallCampaign(&'static Campaign),
     RepairCampaign(&'static Campaign),
-    DeleteMod { dat: String, extra: Vec<String>, catalog_id: Option<String>, extract_to: Option<String> },
+    DeleteMod {
+        dat: String,
+        extra: Vec<String>,
+        catalog_id: Option<String>,
+        extract_to: Option<String>,
+    },
     SwitchCampaign(&'static Campaign),
     DeleteSave(u32),
+    /// Start the game although jobs are still running (they stop with the launcher).
+    LaunchAnyway,
+    /// Close the window although jobs are still running.
+    CloseAnyway,
 }
 
 pub(crate) enum DialogKind {
@@ -226,6 +235,17 @@ pub fn run(paths: SharedPaths, launch_result: LaunchSlot) -> Result<(), slint::P
     pages::launcher_info::wire(&app, &window);
     app.borrow_mut().refresh();
 
+    let closing = app.clone();
+    window.window().on_close_requested(move || {
+        // Already busy with another event: closing is the safe default.
+        let Ok(mut app) = closing.try_borrow_mut() else { return CloseRequestResponse::HideWindow };
+        if app.may_close() {
+            return CloseRequestResponse::HideWindow;
+        }
+        app.refresh();
+        CloseRequestResponse::KeepWindowShown
+    });
+
     // Background jobs report through channels; poll them a few times a second.
     let timer = Timer::default();
     let ticking = app.clone();
@@ -409,8 +429,10 @@ impl App {
 
     /// Poll background jobs; redraw only when one reported something.
     fn tick(&mut self) {
-        let stages = self.jobs.poll_stages();
+        // Outcomes first: a job sends its last stage before its outcome, so a stage can never
+        // turn up here after the outcome that clears it.
         let outcomes = self.jobs.poll();
+        let stages = self.jobs.poll_stages();
         let flash_expired = self.saved_until.is_some_and(|until| Instant::now() >= until);
         if flash_expired {
             self.saved_until = None;
@@ -459,7 +481,9 @@ impl App {
         self.mod_catalog = load_mod_catalog();
         self.store = Store::new(&self.paths, catalog);
         self.play = PlayPage::new(&self.paths);
+        let downloading = std::mem::take(&mut self.mods.busy);
         self.mods = ModsPage::new(&self.paths, &self.mod_catalog, &self.store.catalog.mod_info, self.campaign.id);
+        self.mods.busy = downloading;
         self.nav = build_nav(&self.store.catalog, self.campaign);
         self.current = current_key.and_then(|k| self.nav.iter().position(|n| n.key() == k)).unwrap_or(0);
         self.option_cache.clear();
@@ -559,7 +583,7 @@ impl App {
     /// Move to the next or previous sidebar page, wrapping around at the ends.
     fn cycle_page(&mut self, forward: bool) {
         let count = self.nav.len();
-        if count == 0 {
+        if count == 0 || self.dialog.is_some() {
             return;
         }
         self.current = if forward { (self.current + 1) % count } else { (self.current + count - 1) % count };
@@ -631,7 +655,64 @@ impl App {
         self.rebuild_everything();
     }
 
+    /// What closing the launcher right now would cut short, for the player to read: one
+    /// "name (stage)" per job that changes files. Update checks and verifying only read, so
+    /// they don't count.
+    fn unfinished_work(&self) -> Vec<String> {
+        let mut work: Vec<String> = self
+            .job_stages
+            .iter()
+            .filter(|(_, stage)| !matches!(stage.as_str(), "Checking\u{2026}" | "Verifying\u{2026}"))
+            .map(|(key, stage)| {
+                format!("{} ({})", self.job_name(key), stage.trim_end_matches('\u{2026}').to_lowercase())
+            })
+            .collect();
+        work.sort();
+        work
+    }
+
+    /// The player's name for a job key: a campaign id, a mod id, "rpu" or "ettu-f1".
+    fn job_name(&self, key: &str) -> String {
+        match key {
+            "rpu" => "Restoration Project".to_string(),
+            "ettu-f1" => "Fallout 1 data".to_string(),
+            _ => by_id(key)
+                .map(|c| c.name.to_string())
+                .or_else(|| self.mod_catalog.iter().find(|e| e.id == key).map(|e| e.name.clone()))
+                .unwrap_or_else(|| key.to_string()),
+        }
+    }
+
+    /// Every job runs inside this process, so starting the game or closing the window stops
+    /// it. Ask first; returns whether it asked.
+    fn ask_about_unfinished_work(&mut self, consequence: &str, confirm_label: &str, action: ConfirmAction) -> bool {
+        let work = self.unfinished_work();
+        if work.is_empty() {
+            return false;
+        }
+        self.confirm(
+            "Stop what's still running?",
+            &format!("{consequence}\n\nStill running:\n\u{2022} {}", work.join("\n\u{2022} ")),
+            confirm_label,
+            true,
+            action,
+        );
+        if let Some(dialog) = &mut self.dialog {
+            dialog.cancel_label = "Keep waiting".to_string();
+        }
+        true
+    }
+
+    /// Whether the window may close now; if not, a dialog asks about the running jobs.
+    fn may_close(&mut self) -> bool {
+        !self.ask_about_unfinished_work("Closing the launcher stops it.", "Close anyway", ConfirmAction::CloseAnyway)
+    }
+
     pub(crate) fn on_play_or_install_clicked(&mut self) {
+        // F5 and a controller's Start get here from anywhere, even with a dialog open.
+        if self.dialog.is_some() {
+            return;
+        }
         let install_needed = self.install_needed();
         if install_needed && self.campaign.id != "ce" {
             self.go_to_campaigns();
@@ -669,6 +750,18 @@ impl App {
             }
             return;
         }
+        if self.ask_about_unfinished_work(
+            "Starting the game closes the launcher and stops it.",
+            "Stop and play",
+            ConfirmAction::LaunchAnyway,
+        ) {
+            return;
+        }
+        self.launch();
+    }
+
+    /// Hand the chosen save or main menu to `main` and close the window.
+    fn launch(&mut self) {
         log::info(format_args!("play pressed: mode {}, slot {:?}", self.play.mode, self.play.slot));
         *self.launch_result.borrow_mut() = Some(LaunchRequest { mode: self.play.mode.clone(), slot: self.play.slot });
         self.want_close = true;
@@ -704,6 +797,8 @@ impl App {
             ConfirmAction::DeleteMod { dat, extra, catalog_id, extract_to } => {
                 pages::mods::delete_mod_now(self, &dat, &extra, catalog_id, extract_to);
             }
+            ConfirmAction::LaunchAnyway => self.launch(),
+            ConfirmAction::CloseAnyway => self.want_close = true,
             ConfirmAction::DeleteSave(slot) => pages::play::delete_save_now(self, slot),
         }
     }
@@ -721,9 +816,19 @@ impl App {
             JobOutcome::CampaignInstall(id, result) => {
                 self.campaigns_busy.remove(id);
                 self.job_stages.remove(id);
-                if let Err(e) = result {
-                    let name = by_id(id).map_or(id, |c| c.name);
-                    self.show_error("Install failed", &format!("{name}: {}", super::errors::friendly(&e)));
+                let Some(campaign) = by_id(id) else { return };
+                match result {
+                    // Its settings pages and saves only exist now.
+                    Ok(()) if campaign.id == self.campaign.id => self.needs_reload = true,
+                    Ok(()) => self.confirm(
+                        &format!("{} is installed", campaign.name),
+                        "Switch to it now?",
+                        "Switch",
+                        false,
+                        ConfirmAction::SwitchCampaign(campaign),
+                    ),
+                    Err(e) => self
+                        .show_error("Install failed", &format!("{}: {}", campaign.name, super::errors::friendly(&e))),
                 }
             }
             JobOutcome::Fallout1Extract(result) => {
